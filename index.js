@@ -1,0 +1,116 @@
+import { trim, err, all, one, run, audit, kvGet, kvSet, cfg, nowMs, DEFAULT_CONFIG } from './util.js';
+import { PERMS, login, verifyToken, userPerms, publicUser, seedRoles, saveUser, changePin } from './auth.js';
+import { syncVariants, syncOrders, shopifyStatus, shopifyConfigured } from './shopify.js';
+import { rebuildPicking, pickingList, pickingDone, holdOrders, holdList, releaseOrders } from './picking.js';
+import { importChunk, home, lookup, lookupAll, compare, barcodeGaps, reorderList, configList, configSet, locList, locSave, locDelete, setLocation, linkShopify } from './data.js';
+import { apiAsk, agent } from './ai.js';
+import { applyProposal, clearPriority } from './plan.js';
+import { tgWebhook, tgSetup } from './telegram.js';
+
+const NOT_READY = 'الميزة دي لسه بتتنقل لنظام Cloudflare (المرحلة التالية). استخدم النسخة القديمة لحد ما تجهز.';
+const nr = () => { throw err('NOT_READY', NOT_READY); };
+const uname = c => c.user.username;
+export const ROUTES = {
+  login: { perm: false, fn: (env, a) => login(env, a) },
+  ping: { perm: false, fn: () => ({ time: new Date().toISOString() }) },
+  me: { perm: null, fn: async (env, a, c) => ({ user: await publicUser(env, c.user), lookerUrl: '', perms: PERMS }) },
+  setLang: { perm: null, fn: async (env, a, c) => { await run(env, 'UPDATE users SET lang=? WHERE username=?', a.lang === 'en' ? 'en' : 'ar', uname(c)); return {}; } },
+  changePin: { perm: null, fn: (env, a, c) => changePin(env, a, c) },
+  home: { perm: 'home', fn: env => home(env) },
+  lookup: { perm: 'lookup', fn: (env, a) => lookup(env, a) },
+  lookupAll: { perm: 'lookup', fn: (env, a) => lookupAll(env, a) },
+  pickingList: { perm: 'picking', fn: (env, a) => pickingList(env, a) },
+  pickingDone: { perm: 'picking', fn: (env, a, c) => pickingDone(env, a.keys || [], a.done !== false, uname(c)) },
+  pickingRefresh: { perm: 'sync', fn: async (env, a, c) => { const s = await syncOrders(env, a.full ? 'full' : 'inc'); if (s.partial) return { message: `اتسحب ${s.orders} أوردر لحد دلوقتي، وهيكمّل لوحده كل 5 دقايق.`, partial: true }; const r = await rebuildPicking(env); await kvSet(env, 'home_cache', ''); return { message: r.message, partial: false }; } },
+  holdOrders: { perm: 'hold', fn: async (env, a, c) => { const rm = {}; (a.orders || []).forEach(n => rm[trim(n)] = a.reason || ''); return { held: await holdOrders(env, (a.orders || []).map(trim), rm, uname(c)) }; } },
+  holdList: { perm: 'hold', fn: env => holdList(env) },
+  releaseOrders: { perm: 'hold', fn: (env, a, c) => releaseOrders(env, (a.orders || []).map(trim), uname(c)) },
+  compare: { perm: 'compare', fn: (env, a) => compare(env, a) },
+  barcodeGaps: { perm: 'compare', fn: env => barcodeGaps(env) },
+  reorderList: { perm: 'compare', fn: env => reorderList(env) },
+  shopifyStatus: { perm: 'home', fn: env => shopifyStatus(env) },
+  shopifyRefresh: { perm: 'sync', fn: async (env, a, c) => { const r = await syncVariants(env); if (r.partial) return { partial: true, rows: r.rows, message: `اتسحب ${r.rows} صنف لحد دلوقتي، والباقي هيكمّل لوحده كل 5 دقايق.` }; await linkShopify(env); return { partial: false, rows: r.rows, message: `اتحدّث مخزون Shopify (${r.rows} صنف) واتحسبت المقارنة.` }; } },
+  refreshStock: { perm: 'sync', fn: async env => { await linkShopify(env); return { message: 'اتحدّث المخزون' }; } },
+  importChunk: { perm: 'import', fn: (env, a, c) => importChunk(env, a, c) },
+  configList: { perm: 'config', fn: env => configList(env) },
+  configSet: { perm: 'config', fn: (env, a, c) => configSet(env, a, c) },
+  locList: { perm: 'config', fn: env => locList(env) },
+  locSave: { perm: 'config', fn: (env, a, c) => locSave(env, a, c) },
+  locDelete: { perm: 'config', fn: (env, a, c) => locDelete(env, a, c) },
+  setLocation: { perm: 'config', fn: (env, a, c) => setLocation(env, a, c) },
+  ask: { perm: 'ask', fn: (env, a, c) => apiAsk(env, a, c) },
+  aiApply: { perm: 'ai_apply', fn: (env, a, c) => applyProposal(env, trim(a.id), uname(c)) },
+  aiClearPriority: { perm: 'ai_apply', fn: (env, a, c) => clearPriority(env, uname(c)) },
+  usersList: { perm: 'users', fn: async env => ({ users: (await all(env, 'SELECT username,name,role,extra,active FROM users')).map(u => ({ ...u, active: !!u.active })), roles: Object.fromEntries((await all(env, 'SELECT role,perms FROM roles')).map(r => [r.role, r.perms])), perms: PERMS }) },
+  userSave: { perm: 'users', fn: (env, a) => saveUser(env, a) }
+};
+['receivingCodes', 'receivingOpen', 'receivingScan', 'receivingUndo', 'receivingApprove', 'returnsScan', 'returnsUndo', 'putawayList', 'putawayDone', 'exceptionsList', 'exceptionUpdate', 'adjustAdd', 'adjustPending', 'adjustDecide', 'courierSummary', 'courierList', 'performance', 'countExpected', 'countSubmit', 'handoverScan', 'handoverSummary', 'rulesList', 'rulesSave', 'rulesApply']
+  .forEach(k => { ROUTES[k] = { perm: null, fn: nr }; });
+
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS', 'Access-Control-Max-Age': '86400' };
+const J = (o, status) => new Response(JSON.stringify(o), { status: status || 200, headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS } });
+const SETUP_HTML = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>إعداد أولي</title>
+<style>body{font-family:system-ui;max-width:420px;margin:30px auto;padding:0 16px;background:#0f1724;color:#e8edf5}input,button{width:100%;padding:12px;margin:6px 0;border-radius:8px;border:1px solid #33425a;background:#162033;color:#fff;font-size:16px}button{background:#2dd4bf;color:#06201c;font-weight:700;cursor:pointer}pre{white-space:pre-wrap;background:#162033;padding:10px;border-radius:8px}</style>
+<h2>الإعداد الأولي للنظام</h2><p>اكتب مفتاح الإعداد (SETUP_KEY) اللي حطيته في أسرار Cloudflare.</p>
+<input id="k" type="password" placeholder="مفتاح الإعداد"><input id="u" placeholder="اسم المدير (إنجليزي)" value="admin"><input id="p" type="password" inputmode="numeric" placeholder="PIN من 4 لـ 8 أرقام">
+<button onclick="go('/setup',{key:k.value,username:u.value,pin:p.value})">إنشاء المدير</button><button onclick="go('/tg-setup',{key:k.value})" style="background:#8aa4ff">ربط بوت تليجرام</button><pre id="o"></pre>
+<script>async function go(path,b){o.textContent='...';try{const r=await fetch(path,{method:'POST',body:JSON.stringify(b)});o.textContent=JSON.stringify(await r.json(),null,1)}catch(e){o.textContent=e.message}}</script></html>`;
+let inited = null;
+async function ensureInit(env) {
+  if (!inited) inited = (async () => { await seedRoles(env); })();
+  return inited;
+}
+export async function dispatch(env, req) {
+  const r = ROUTES[req.action]; if (!r) throw err('NO_ACTION', 'عملية غير معروفة: ' + req.action);
+  const ctx = {};
+  if (r.perm !== false) {
+    ctx.user = await verifyToken(env, req.token); ctx.perms = await userPerms(env, ctx.user);
+    if (r.perm && !ctx.perms.includes(r.perm)) throw err('FORBIDDEN', 'مش مسموحلك بالعملية دي (' + (PERMS[r.perm] || r.perm) + ')');
+  }
+  return r.fn(env, req.args || {}, ctx);
+}
+async function setup(env, body) {
+  if (!env.SETUP_KEY || body.key !== env.SETUP_KEY) throw err('FORBIDDEN', 'مفتاح الإعداد غلط');
+  const n = await one(env, 'SELECT COUNT(*) n FROM users'); if (n.n > 0) throw err('FORBIDDEN', 'الإعداد الأولي اتعمل قبل كده.');
+  await seedRoles(env);
+  for (const [k, v, note] of DEFAULT_CONFIG) await run(env, 'INSERT OR IGNORE INTO config(k,v,note) VALUES(?,?,?)', k, v, note);
+  await saveUser(env, { username: body.username || 'admin', name: body.name || 'المدير', role: 'admin', pin: body.pin });
+  return { ok: true };
+}
+export default {
+  async fetch(request, env, ctx) {
+    if (request.method === 'OPTIONS') return new Response(null, { headers: CORS });
+    const url = new URL(request.url);
+    try {
+      await ensureInit(env);
+      if (request.method === 'GET' && url.pathname === '/setup') return new Response(SETUP_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+      if (request.method === 'GET') return J({ ok: true, app: 'MC Warehouse API (Cloudflare)', version: 8, time: new Date().toISOString() });
+      let body; try { body = JSON.parse(await request.text() || '{}'); } catch (e) { return J({ ok: false, code: 'BAD_JSON', error: 'طلب غير صالح' }, 400); }
+      if (url.pathname === '/setup') return J({ ok: true, data: await setup(env, body) });
+      if (url.pathname.startsWith('/tg/')) { if (url.pathname.slice(4) !== env.TG_HOOK) return new Response('ok'); const p = tgWebhook(env, body); ctx.waitUntil(p); return new Response('ok'); }
+      if (url.pathname === '/tg-setup') { return J({ ok: true, data: await tgSetup(env, body, url.origin) }); }
+      if (url.pathname === '/shopify-webhook') { await kvSet(env, 'ord_dirty', '1'); return new Response('ok'); }
+      const t0 = Date.now(), data = await dispatch(env, body);
+      return J({ ok: true, data, ms: Date.now() - t0 });
+    } catch (e) {
+      const code = e.apiCode || 'ERROR'; if (code === 'ERROR') { try { await audit(env, 'api', 'api error', e.message); } catch (x) {} }
+      return J({ ok: false, code, error: code === 'ERROR' ? e.message : e.message });
+    }
+  },
+  /** كل 5 دقايق: يكمّل السحب الجاري، وينزّل التغييرات، ويحدّث التحضير */
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil((async () => {
+      try {
+        if (!shopifyConfigured(env)) return;
+        await ensureInit(env);
+        const everyH = Number(await cfg(env, 'Sync.EveryHours', '3')) || 3, lastInv = Number(await kvGet(env, 'last_inv_sync') || 0), invRunning = await kvGet(env, 'job_inv');
+        if (invRunning || Date.now() - lastInv > everyH * 3600000) { const r = await syncVariants(env); if (!r.partial) await linkShopify(env); }
+        const ordRunning = await kvGet(env, 'job_ord'), last = Number(await kvGet(env, 'last_ord_sync') || 0);
+        if (ordRunning || (await kvGet(env, 'ord_dirty')) || Date.now() - last > 5 * 60000) {
+          await run(env, 'DELETE FROM kv WHERE k=?', 'ord_dirty');
+          const s = await syncOrders(env, 'inc'); if (!s.partial) { await rebuildPicking(env); await kvSet(env, 'home_cache', ''); }
+        }
+      } catch (e) { await audit(env, 'cron', 'cron error', e.message); }
+    })());
+  }
+};

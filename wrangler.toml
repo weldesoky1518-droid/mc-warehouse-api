@@ -1,0 +1,15 @@
+name = "mc-warehouse-api"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+keep_vars = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mc-warehouse"
+database_id = "ضع_هنا_database_id_من_لوحة_Cloudflare"
+
+[triggers]
+crons = ["*/5 * * * *"]
+
+[vars]
+TZ = "Africa/Cairo"

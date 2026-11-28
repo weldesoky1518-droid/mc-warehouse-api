@@ -1,0 +1,97 @@
+import { trim, num, normBarcode, err, all, one, run, batch, prep, cfg, audit, kvGet, kvSet, kvDel, chunk, nowMs } from './util.js';
+const VERSIONS = ['2025-10', '2026-01', '2026-04', '2025-07'];
+export const shopifyConfigured = env => !!(env.SHOPIFY_DOMAIN && env.SHOPIFY_TOKEN);
+const domain = env => String(env.SHOPIFY_DOMAIN || '').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/\.myshopify\.com$/, '') + '.myshopify.com';
+export async function gql(env, query, variables) {
+  if (!shopifyConfigured(env)) throw err('BAD_INPUT', 'Shopify مش متظبط: ضيف SHOPIFY_DOMAIN و SHOPIFY_TOKEN في أسرار Cloudflare.');
+  const cv = await cfg(env, 'ShopifyApiVersion', VERSIONS[0]), vs = [cv, ...VERSIONS.filter(v => v !== cv)];
+  let last = '';
+  for (const v of vs) {
+    let bad = false;
+    for (let a = 0; a < 4; a++) {
+      const res = await (env.fetch || fetch)(`https://${domain(env)}/admin/api/${v}/graphql.json`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': env.SHOPIFY_TOKEN }, body: JSON.stringify({ query, variables: variables || {} }) });
+      const body = await res.text();
+      if (res.status === 429 || res.status >= 500) { await new Promise(r => setTimeout(r, 800 * (a + 1))); continue; }
+      if (res.status === 404 || res.status === 406 || (res.status === 400 && /version/i.test(body))) { bad = true; last = 'HTTP ' + res.status; break; }
+      if (res.status !== 200) throw new Error('Shopify HTTP ' + res.status + ': ' + body.slice(0, 160));
+      const j = JSON.parse(body);
+      if (j.errors) { if (JSON.stringify(j.errors).includes('THROTTLED')) { await new Promise(r => setTimeout(r, 1500 * (a + 1))); continue; } throw new Error('Shopify: ' + JSON.stringify(j.errors).slice(0, 260)); }
+      if (v !== cv) await run(env, 'INSERT INTO config(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v', 'ShopifyApiVersion', v);
+      return j.data;
+    }
+    if (!bad) throw new Error('Shopify: فشل بعد عدة محاولات');
+  }
+  throw new Error('Shopify رفض كل نسخ الـ API (' + last + '). راجع الدومين والتوكن.');
+}
+
+/** ---- مخزون المتغيرات (على تشغيلات؛ بيكمّل بالـ cron) ---- */
+export async function syncVariants(env, opts) {
+  opts = opts || {};
+  const pages = Number(await cfg(env, 'Sync.PagesPerRun', '10')) || 10, state = JSON.parse((await kvGet(env, 'job_inv')) || 'null');
+  let st = state && Date.now() - state.t < 6 * 3600000 ? state : null, gen = st ? st.gen : Date.now();
+  let cursor = st ? st.cursor : null, count = st ? st.count : 0, more = true, n = 0;
+  const q = 'query($c:String){ productVariants(first:250, after:$c){ pageInfo{hasNextPage endCursor} nodes{ sku barcode title inventoryQuantity product{title} } } }';
+  while (more && n < pages) {
+    const d = (await gql(env, q, { c: cursor })).productVariants;
+    await batch(env, d.nodes.map(v => prep(env, 'INSERT INTO shopify_variants(upc,sku,title,available,gen) VALUES(?,?,?,?,?)', normBarcode(v.barcode), trim(v.sku),
+      (v.product ? v.product.title : '') + (v.title && v.title !== 'Default Title' ? ' - ' + v.title : ''), num(v.inventoryQuantity), gen)));
+    count += d.nodes.length; n++; cursor = d.pageInfo.hasNextPage ? d.pageInfo.endCursor : null; more = !!cursor;
+  }
+  if (more) { await kvSet(env, 'job_inv', JSON.stringify({ cursor, gen, count, t: st ? st.t : Date.now() })); return { partial: true, rows: count }; }
+  await run(env, 'DELETE FROM shopify_variants WHERE gen<>?', gen);
+  await kvDel(env, 'job_inv'); await kvSet(env, 'last_sync', new Date().toLocaleString('sv-SE', { timeZone: env.TZ || 'Africa/Cairo' }).slice(0, 16)); await kvSet(env, 'last_inv_sync', String(Date.now()));
+  await audit(env, '', 'syncVariants', count + ' variants');
+  return { partial: false, rows: count };
+}
+
+/** ---- الأوردرات: سحب كامل لآخر N يوم، وبعدها تحديث بالتغييرات فقط ---- */
+const ORDER_Q = size => 'query($c:String,$q:String){ orders(first:' + size + ', after:$c, query:$q, sortKey:UPDATED_AT){ pageInfo{hasNextPage endCursor} nodes{ id name createdAt tags cancelledAt displayFinancialStatus paymentGatewayNames currentSubtotalPriceSet{shopMoney{amount}} totalShippingPriceSet{shopMoney{amount}} lineItems(first:30){ nodes{ sku title variantTitle quantity unfulfilledQuantity variant{ barcode } product{ productType } } } } } }';
+const SIZES = [25, 10, 5, 2];
+export async function upsertOrders(env, nodes) {
+  const st = [];
+  for (const o of nodes) {
+    const num_ = String(o.name || '').replace('#', ''), gw = (o.paymentGatewayNames || []).join(', ');
+    const cod = /cash on delivery|\bcod\b|الدفع عند|عند الاستلام/i.test(gw) ? 1 : 0;
+    st.push(prep(env, `INSERT INTO orders(num,oid,created,cdate,cancelled,tags,subtotal,shipping,financial,gateways,cod) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(num) DO UPDATE SET oid=excluded.oid, created=excluded.created, cdate=excluded.cdate, cancelled=excluded.cancelled, tags=excluded.tags, subtotal=excluded.subtotal, shipping=excluded.shipping, financial=excluded.financial, gateways=excluded.gateways, cod=excluded.cod`,
+      num_, String(o.id || '').replace(/\D/g, ''), o.createdAt ? Date.parse(o.createdAt) : 0, o.createdAt ? new Date(o.createdAt).toLocaleDateString('en-CA', { timeZone: env.TZ || 'Africa/Cairo' }) : '', o.cancelledAt ? 1 : 0,
+      (o.tags || []).join('|'), num(o.currentSubtotalPriceSet && o.currentSubtotalPriceSet.shopMoney.amount), num(o.totalShippingPriceSet && o.totalShippingPriceSet.shopMoney.amount), o.displayFinancialStatus || '', gw, cod));
+    st.push(prep(env, 'DELETE FROM order_lines WHERE num=?', num_));
+    for (const li of o.lineItems.nodes) st.push(prep(env, 'INSERT INTO order_lines(num,sku,upc,qty,unful,title,variant,ptype) VALUES(?,?,?,?,?,?,?,?)',
+      num_, trim(li.sku), li.variant ? normBarcode(li.variant.barcode) : '', num(li.quantity), num(li.unfulfilledQuantity), li.title || '', li.variantTitle || '', (li.product && li.product.productType) || ''));
+  }
+  await batch(env, st);
+}
+/** mode: 'full' (آخر N يوم) أو 'inc' (اللي اتغير من آخر مرة). بيرجّع {partial, orders} */
+export async function syncOrders(env, mode) {
+  const pages = Number(await cfg(env, 'Sync.PagesPerRun', '10')) || 10;
+  let job = JSON.parse((await kvGet(env, 'job_ord')) || 'null');
+  if (job && Date.now() - job.t > 6 * 3600000) job = null;
+  if (!job) {
+    const since = await kvGet(env, 'ord_since'), back = Math.max(Number(await cfg(env, 'Picking.DaysBack', '30')) || 0, Number(await cfg(env, 'Reorder.Window', '30')) || 0, 7);
+    mode = mode === 'full' || !since ? 'full' : 'inc';
+    const from = mode === 'full' ? new Date(Date.now() - back * 86400000) : new Date(Number(since) - 10 * 60000);
+    job = { mode, q: (mode === 'full' ? 'created_at:>=' : 'updated_at:>=') + from.toISOString().slice(0, 19) + 'Z', cursor: null, count: 0, size: 0, started: Date.now(), t: Date.now() };
+  }
+  let more = true, n = 0;
+  while (more && n < pages) {
+    let d;
+    try { d = (await gql(env, ORDER_Q(SIZES[job.size]), { c: job.cursor, q: job.q })).orders; }
+    catch (e) { if (/cost|MAX_COST|exceed/i.test(e.message) && job.size < SIZES.length - 1) { job.size++; continue; } throw e; }
+    await upsertOrders(env, d.nodes);
+    job.count += d.nodes.length; n++; job.cursor = d.pageInfo.hasNextPage ? d.pageInfo.endCursor : null; more = !!job.cursor;
+  }
+  if (more) { await kvSet(env, 'job_ord', JSON.stringify(job)); return { partial: true, orders: job.count, mode: job.mode }; }
+  await kvDel(env, 'job_ord'); await kvSet(env, 'ord_since', String(job.started)); await kvSet(env, 'last_ord_sync', String(Date.now()));
+  await audit(env, '', 'syncOrders', job.mode + ' ' + job.count);
+  return { partial: false, orders: job.count, mode: job.mode, changed: job.count };
+}
+export async function shopifyStatus(env) {
+  const j = JSON.parse((await kvGet(env, 'job_inv')) || 'null');
+  return { configured: shopifyConfigured(env), running: !!j, count: j ? j.count : 0, last: (await kvGet(env, 'last_sync')) || '' };
+}
+/** Webhook من Shopify: أوردر اتغيّر → نحدّثه فورا */
+export async function handleOrderWebhook(env, node) {
+  // الـ webhook بيبعت REST payload؛ بنكتفي بتعليم إن في تغيير ونخلي الـ cron يسحب الفرق في أقرب دقيقة
+  await kvSet(env, 'ord_dirty', '1');
+}
