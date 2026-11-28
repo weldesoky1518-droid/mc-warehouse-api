@@ -6,7 +6,7 @@ keep_vars = true
 [[d1_databases]]
 binding = "DB"
 database_name = "mc-warehouse"
-database_id = "ضع_هنا_database_id_من_لوحة_Cloudflare"
+database_id = "ef6fc749-02ed-4ea2-b3da-cb10e7a7f576"
 
 [triggers]
 crons = ["*/5 * * * *"]
