@@ -65,17 +65,18 @@ export async function syncVariants(env, opts) {
 }
 
 /** ---- الأوردرات: سحب كامل لآخر N يوم، وبعدها تحديث بالتغييرات فقط ---- */
-const ORDER_Q = size => 'query($c:String,$q:String){ orders(first:' + size + ', after:$c, query:$q, sortKey:UPDATED_AT){ pageInfo{hasNextPage endCursor} nodes{ id name createdAt tags cancelledAt displayFinancialStatus paymentGatewayNames currentSubtotalPriceSet{shopMoney{amount}} totalShippingPriceSet{shopMoney{amount}} lineItems(first:30){ nodes{ sku title variantTitle quantity unfulfilledQuantity variant{ barcode } product{ productType } } } } } }';
+const ORDER_Q = size => 'query($c:String,$q:String){ orders(first:' + size + ', after:$c, query:$q, sortKey:UPDATED_AT){ pageInfo{hasNextPage endCursor} nodes{ id name createdAt tags cancelledAt displayFinancialStatus paymentGatewayNames currentSubtotalPriceSet{shopMoney{amount}} totalShippingPriceSet{shopMoney{amount}} fulfillments(first:5){ trackingInfo{ number } } lineItems(first:30){ nodes{ sku title variantTitle quantity unfulfilledQuantity variant{ barcode } product{ productType } } } } } }';
 const SIZES = [25, 10, 5, 2];
 export async function upsertOrders(env, nodes) {
   const st = [];
   for (const o of nodes) {
     const num_ = String(o.name || '').replace('#', ''), gw = (o.paymentGatewayNames || []).join(', ');
     const cod = /cash on delivery|\bcod\b|الدفع عند|عند الاستلام/i.test(gw) ? 1 : 0;
-    st.push(prep(env, `INSERT INTO orders(num,oid,created,cdate,cancelled,tags,subtotal,shipping,financial,gateways,cod) VALUES(?,?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(num) DO UPDATE SET oid=excluded.oid, created=excluded.created, cdate=excluded.cdate, cancelled=excluded.cancelled, tags=excluded.tags, subtotal=excluded.subtotal, shipping=excluded.shipping, financial=excluded.financial, gateways=excluded.gateways, cod=excluded.cod`,
+    st.push(prep(env, `INSERT INTO orders(num,oid,created,cdate,cancelled,tags,subtotal,shipping,financial,gateways,cod,tracking) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+      ON CONFLICT(num) DO UPDATE SET oid=excluded.oid, created=excluded.created, cdate=excluded.cdate, cancelled=excluded.cancelled, tags=excluded.tags, subtotal=excluded.subtotal, shipping=excluded.shipping, financial=excluded.financial, gateways=excluded.gateways, cod=excluded.cod, tracking=excluded.tracking`,
       num_, String(o.id || '').replace(/\D/g, ''), o.createdAt ? Date.parse(o.createdAt) : 0, o.createdAt ? new Date(o.createdAt).toLocaleDateString('en-CA', { timeZone: env.TZ || 'Africa/Cairo' }) : '', o.cancelledAt ? 1 : 0,
-      (o.tags || []).join('|'), num(o.currentSubtotalPriceSet && o.currentSubtotalPriceSet.shopMoney.amount), num(o.totalShippingPriceSet && o.totalShippingPriceSet.shopMoney.amount), o.displayFinancialStatus || '', gw, cod));
+      (o.tags || []).join('|'), num(o.currentSubtotalPriceSet && o.currentSubtotalPriceSet.shopMoney.amount), num(o.totalShippingPriceSet && o.totalShippingPriceSet.shopMoney.amount), o.displayFinancialStatus || '', gw, cod,
+      (o.fulfillments || []).flatMap(f => (f.trackingInfo || []).map(t => trim(t.number))).filter(Boolean).join(',')));
     st.push(prep(env, 'DELETE FROM order_lines WHERE num=?', num_));
     for (const li of o.lineItems.nodes) st.push(prep(env, 'INSERT INTO order_lines(num,sku,upc,qty,unful,title,variant,ptype) VALUES(?,?,?,?,?,?,?,?)',
       num_, trim(li.sku), li.variant ? normBarcode(li.variant.barcode) : '', num(li.quantity), num(li.unfulfilledQuantity), li.title || '', li.variantTitle || '', (li.product && li.product.productType) || ''));

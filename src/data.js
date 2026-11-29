@@ -1,5 +1,6 @@
 import { trim, num, normBarcode, parseSku, skuUpc, natCmp, err, all, one, run, batch, prep, cfg, audit, kvGet, kvSet, chunk, dstr } from './util.js';
 import { cancelTokens } from './picking.js';
+import { accuracyKpi } from './ops.js';
 
 /* ================= الاستيراد (دفعات من التطبيق) ================= */
 const RX = {
@@ -106,6 +107,7 @@ export async function home(env) {
   m.reorderCount = (await reorderRows(env)).rows.length;
   m.alerts = (await one(env, 'SELECT COUNT(*) n FROM (SELECT pk.upc FROM picking pk LEFT JOIN products p ON p.upc=pk.upc WHERE pk.done=0 AND pk.upc<>\'\' GROUP BY pk.upc HAVING SUM(pk.qty) > COALESCE(MAX(p.erp_qty),0))')).n;
   m.held = (await one(env, 'SELECT COUNT(*) n FROM holds WHERE status=?', 'واقف')).n;
+  m.accuracy = await accuracyKpi(env);
   m.updated = new Date().toLocaleString('sv-SE', { timeZone: env.TZ || 'Africa/Cairo' }).slice(0, 16);
   m.gapTitle = 'أكبر 10 فروق (On Hand - Shopify)';
   m.gapRows = (await all(env, `SELECT sku, title, upc, erp_qty-shopify AS g FROM products WHERE in_erp=1 AND shopify IS NOT NULL AND erp_qty<>shopify ORDER BY ABS(erp_qty-shopify) DESC LIMIT 10`)).map(x => [(x.sku || x.upc) + ' ' + trim(x.title).slice(0, 14), x.g]);

@@ -6,6 +6,7 @@ import { importChunk, home, lookup, lookupAll, compare, barcodeGaps, reorderList
 import { apiAsk, agent } from './ai.js';
 import { applyProposal, clearPriority } from './plan.js';
 import { tgWebhook, tgSetup } from './telegram.js';
+import { countExpected, countSubmit, handoverScan, handoverSummary } from './ops.js';
 
 const NOT_READY = 'الميزة دي لسه بتتنقل لنظام Cloudflare (المرحلة التالية). استخدم النسخة القديمة لحد ما تجهز.';
 const nr = () => { throw err('NOT_READY', NOT_READY); };
@@ -41,10 +42,14 @@ export const ROUTES = {
   ask: { perm: 'ask', fn: (env, a, c) => apiAsk(env, a, c) },
   aiApply: { perm: 'ai_apply', fn: (env, a, c) => applyProposal(env, trim(a.id), uname(c)) },
   aiClearPriority: { perm: 'ai_apply', fn: (env, a, c) => clearPriority(env, uname(c)) },
+  countExpected: { perm: 'count', fn: (env, a) => countExpected(env, a) },
+  countSubmit: { perm: 'count', fn: (env, a, c) => countSubmit(env, a, c) },
+  handoverScan: { perm: 'handover', fn: (env, a, c) => handoverScan(env, a, c) },
+  handoverSummary: { perm: 'handover', fn: env => handoverSummary(env) },
   usersList: { perm: 'users', fn: async env => ({ users: (await all(env, 'SELECT username,name,role,extra,active FROM users')).map(u => ({ ...u, active: !!u.active })), roles: Object.fromEntries((await all(env, 'SELECT role,perms FROM roles')).map(r => [r.role, r.perms])), perms: PERMS }) },
   userSave: { perm: 'users', fn: (env, a) => saveUser(env, a) }
 };
-['receivingCodes', 'receivingOpen', 'receivingScan', 'receivingUndo', 'receivingApprove', 'returnsScan', 'returnsUndo', 'putawayList', 'putawayDone', 'exceptionsList', 'exceptionUpdate', 'adjustAdd', 'adjustPending', 'adjustDecide', 'courierSummary', 'courierList', 'performance', 'countExpected', 'countSubmit', 'handoverScan', 'handoverSummary', 'rulesList', 'rulesSave', 'rulesApply']
+['receivingCodes', 'receivingOpen', 'receivingScan', 'receivingUndo', 'receivingApprove', 'returnsScan', 'returnsUndo', 'putawayList', 'putawayDone', 'exceptionsList', 'exceptionUpdate', 'adjustAdd', 'adjustPending', 'adjustDecide', 'courierSummary', 'courierList', 'performance', 'rulesList', 'rulesSave', 'rulesApply']
   .forEach(k => { ROUTES[k] = { perm: null, fn: nr }; });
 
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS', 'Access-Control-Max-Age': '86400' };
@@ -56,8 +61,14 @@ const SETUP_HTML = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-
 <button onclick="go('/setup',{key:k.value,username:u.value,pin:p.value})">إنشاء المدير</button><button onclick="go('/tg-setup',{key:k.value})" style="background:#8aa4ff">ربط بوت تليجرام</button><pre id="o"></pre>
 <script>async function go(path,b){o.textContent='...';try{const r=await fetch(path,{method:'POST',body:JSON.stringify(b)});o.textContent=JSON.stringify(await r.json(),null,1)}catch(e){o.textContent=e.message}}</script></html>`;
 let inited = null;
+const MIGRATIONS = [
+  'ALTER TABLE orders ADD COLUMN tracking TEXT DEFAULT \'\'',
+  'CREATE TABLE IF NOT EXISTS count_results (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT, t INTEGER, user TEXT, location TEXT, upc TEXT, title TEXT, expected INTEGER, counted INTEGER, diff INTEGER, status TEXT)',
+  'CREATE INDEX IF NOT EXISTS ix_count_t ON count_results(t)',
+  'CREATE TABLE IF NOT EXISTS handover (waybill TEXT PRIMARY KEY, t INTEGER, user TEXT, num TEXT, status TEXT, note TEXT)'
+];
 async function ensureInit(env) {
-  if (!inited) inited = (async () => { await seedRoles(env); })();
+  if (!inited) inited = (async () => { for (const m of MIGRATIONS) { try { await env.DB.prepare(m).run(); } catch (e) { /* موجود قبل كده */ } } await seedRoles(env); })();
   return inited;
 }
 export async function dispatch(env, req) {
