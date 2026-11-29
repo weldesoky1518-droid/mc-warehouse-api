@@ -1,15 +1,35 @@
 import { trim, num, normBarcode, err, all, one, run, batch, prep, cfg, audit, kvGet, kvSet, kvDel, chunk, nowMs } from './util.js';
 const VERSIONS = ['2025-10', '2026-01', '2026-04', '2025-07'];
-export const shopifyConfigured = env => !!(env.SHOPIFY_DOMAIN && env.SHOPIFY_TOKEN);
+export const shopifyConfigured = env => !!(env.SHOPIFY_DOMAIN && (env.SHOPIFY_TOKEN || (env.SHOPIFY_CLIENT_ID && env.SHOPIFY_CLIENT_SECRET)));
+/** توكن Shopify: لو فيه SHOPIFY_TOKEN ثابت بنستخدمه، وإلا بنطلب توكن (24 ساعة) بالـ Client ID والـ Secret ونحفظه ونجدده قبل ما ينتهي */
+const _tok = { v: '', exp: 0, key: '' };
+async function shopifyToken(env, force) {
+  if (env.SHOPIFY_TOKEN) return env.SHOPIFY_TOKEN;
+  const now = Date.now(), key = domain(env) + '|' + env.SHOPIFY_CLIENT_ID;
+  if (_tok.key !== key) { _tok.v = ''; _tok.exp = 0; _tok.key = key; }
+  if (!force && _tok.v && _tok.exp - now > 120000) return _tok.v;
+  if (!force) { try { const saved = JSON.parse((await kvGet(env, 'shopify_tok')) || 'null'); if (saved && saved.exp - now > 120000) { _tok.v = saved.v; _tok.exp = saved.exp; return saved.v; } } catch (e) {} }
+  const res = await (env.fetch || fetch)(`https://${domain(env)}/admin/oauth/access_token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'client_credentials', client_id: env.SHOPIFY_CLIENT_ID, client_secret: env.SHOPIFY_CLIENT_SECRET }).toString() });
+  const txt = await res.text(); let j = {}; try { j = JSON.parse(txt); } catch (e) {}
+  if (res.status !== 200 || !j.access_token) {
+    const why = /shop_not_permitted/.test(txt) ? 'التطبيق والمتجر مش في نفس الـ Organization في Shopify Dev Dashboard (shop_not_permitted).' : /invalid_client|unauthorized/i.test(txt) ? 'الـ Client ID أو الـ Client Secret غلط.' : 'HTTP ' + res.status + ' ' + txt.slice(0, 120).replace(/client_secret=[^&"\s]+/g, 'client_secret=***');
+    throw new Error('فشل الحصول على توكن Shopify: ' + why);
+  }
+  _tok.v = j.access_token; _tok.exp = now + (Number(j.expires_in) || 86399) * 1000;
+  try { await kvSet(env, 'shopify_tok', JSON.stringify({ v: _tok.v, exp: _tok.exp })); } catch (e) {}
+  return _tok.v;
+}
 const domain = env => String(env.SHOPIFY_DOMAIN || '').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/\.myshopify\.com$/, '') + '.myshopify.com';
 export async function gql(env, query, variables) {
-  if (!shopifyConfigured(env)) throw err('BAD_INPUT', 'Shopify مش متظبط: ضيف SHOPIFY_DOMAIN و SHOPIFY_TOKEN في أسرار Cloudflare.');
+  if (!shopifyConfigured(env)) throw err('BAD_INPUT', 'Shopify مش متظبط: ضيف SHOPIFY_DOMAIN و SHOPIFY_CLIENT_ID و SHOPIFY_CLIENT_SECRET في أسرار Cloudflare.');
   const cv = await cfg(env, 'ShopifyApiVersion', VERSIONS[0]), vs = [cv, ...VERSIONS.filter(v => v !== cv)];
-  let last = '';
+  let last = '', refreshed = false;
   for (const v of vs) {
     let bad = false;
     for (let a = 0; a < 4; a++) {
-      const res = await (env.fetch || fetch)(`https://${domain(env)}/admin/api/${v}/graphql.json`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': env.SHOPIFY_TOKEN }, body: JSON.stringify({ query, variables: variables || {} }) });
+      let res = await (env.fetch || fetch)(`https://${domain(env)}/admin/api/${v}/graphql.json`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': await shopifyToken(env) }, body: JSON.stringify({ query, variables: variables || {} }) });
+      if (res.status === 401 && !env.SHOPIFY_TOKEN && !refreshed) { refreshed = true; res = await (env.fetch || fetch)(`https://${domain(env)}/admin/api/${v}/graphql.json`, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Shopify-Access-Token': await shopifyToken(env, true) }, body: JSON.stringify({ query, variables: variables || {} }) }); }
       const body = await res.text();
       if (res.status === 429 || res.status >= 500) { await new Promise(r => setTimeout(r, 800 * (a + 1))); continue; }
       if (res.status === 404 || res.status === 406 || (res.status === 400 && /version/i.test(body))) { bad = true; last = 'HTTP ' + res.status; break; }
