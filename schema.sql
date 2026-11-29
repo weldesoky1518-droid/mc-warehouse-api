@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS products (upc TEXT PRIMARY KEY, sku TEXT, title TEXT,
 CREATE INDEX IF NOT EXISTS ix_products_sku ON products(sku);
 CREATE TABLE IF NOT EXISTS shopify_variants (id INTEGER PRIMARY KEY AUTOINCREMENT, upc TEXT, sku TEXT, title TEXT, available INTEGER DEFAULT 0, gen INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS ix_sv_upc ON shopify_variants(upc);
-CREATE TABLE IF NOT EXISTS orders (num TEXT PRIMARY KEY, oid TEXT, created INTEGER, cdate TEXT, cancelled INTEGER DEFAULT 0, tags TEXT DEFAULT '', subtotal REAL DEFAULT 0, shipping REAL DEFAULT 0, financial TEXT DEFAULT '', gateways TEXT DEFAULT '', cod INTEGER DEFAULT 0, fulfillment TEXT DEFAULT '', gen INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS orders (num TEXT PRIMARY KEY, oid TEXT, created INTEGER, cdate TEXT, cancelled INTEGER DEFAULT 0, tags TEXT DEFAULT '', subtotal REAL DEFAULT 0, shipping REAL DEFAULT 0, financial TEXT DEFAULT '', gateways TEXT DEFAULT '', cod INTEGER DEFAULT 0, fulfillment TEXT DEFAULT '', tracking TEXT DEFAULT '', gen INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS order_lines (id INTEGER PRIMARY KEY AUTOINCREMENT, num TEXT, sku TEXT, upc TEXT, qty INTEGER, unful INTEGER, title TEXT, variant TEXT, ptype TEXT, issue TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS ix_ol_num ON order_lines(num);
 CREATE TABLE IF NOT EXISTS picking (k TEXT PRIMARY KEY, num TEXT, cdate TEXT, category TEXT, location TEXT, location2 TEXT, qty INTEGER, sku TEXT, cs TEXT, title TEXT, upc TEXT, flags TEXT, short INTEGER DEFAULT 0, ready INTEGER DEFAULT 1, done INTEGER DEFAULT 0, done_by TEXT, done_at INTEGER, prio INTEGER DEFAULT 0, oid TEXT);
@@ -20,3 +20,7 @@ CREATE TABLE IF NOT EXISTS import_stage (kind TEXT, seq INTEGER, i INTEGER, row 
 CREATE TABLE IF NOT EXISTS courier (waybill TEXT PRIMARY KEY, status TEXT, type TEXT, num TEXT, account TEXT, collected TEXT, signed TEXT, reason TEXT, cod REAL, pieces INTEGER, updated INTEGER);
 CREATE TABLE IF NOT EXISTS proposals (id TEXT PRIMARY KEY, kind TEXT, summary TEXT, payload TEXT, by TEXT, at INTEGER, status TEXT DEFAULT 'open');
 CREATE TABLE IF NOT EXISTS ai_usage (day TEXT PRIMARY KEY, n INTEGER DEFAULT 0);
+-- المرحلة B1
+CREATE TABLE IF NOT EXISTS count_results (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT, t INTEGER, user TEXT, location TEXT, upc TEXT, title TEXT, expected INTEGER, counted INTEGER, diff INTEGER, status TEXT);
+CREATE INDEX IF NOT EXISTS ix_count_t ON count_results(t);
+CREATE TABLE IF NOT EXISTS handover (waybill TEXT PRIMARY KEY, t INTEGER, user TEXT, num TEXT, status TEXT, note TEXT);
