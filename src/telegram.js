@@ -9,8 +9,9 @@ export async function tgSend(env, chat, text) {
   catch (e) { await audit(env, 'system', 'telegram error', String(e.message).replace(/bot[0-9]+:[A-Za-z0-9_-]+/g, 'bot***')); return false; }
 }
 async function allowed(env, chat) { const ok = [String(env.TG_CHAT || '')].concat((await cfg(env, 'Telegram.AllowedChats', '')).split(',').map(trim)); return !!chat && ok.includes(String(chat)); }
-async function answer(env, text) {
+async function answer(env, text, chat) {
   const cmd = (text.split(/\s+/)[0] || '').toLowerCase().replace(/@\w+$/, '');
+  if (cmd === '/id') return 'رقم الشات: ' + chat;
   if (cmd === '/help' || cmd === '/start' || !text) return HELP;
   if (cmd === '/today') { const m = await home(env); return `ملخص اليوم\nOn Hand: ${m.erp} قطعة (${m.erpItems} صنف)\nShopify: ${m.shopifyAll} قطعة\nأوردرات للتحضير: ${m.orders} (جاهزة ${m.readyOrders}، فيها نقص ${m.shortOrders})\nأصناف فيها فرق: ${m.gapES}\nبدون مكان: ${m.noLoc}`; }
   if (cmd === '/orders') { const m = await home(env); return `أوردرات للتحضير: ${m.orders}\nجاهزة كلها: ${m.readyOrders}\nفيها نقص: ${m.shortOrders}\nالقطع: ${m.pieces} (اتجهز ${m.pickedPieces})`; }
@@ -26,7 +27,7 @@ export async function tgWebhook(env, upd) {
     if (/^\/(id|start)\b/i.test(text) && !(await allowed(env, chat))) { await tgSend(env, chat, 'رقم الشات بتاعك: ' + chat + '\nادّيه لمدير المخزن عشان يضيفك.'); return; }
     if (!(await allowed(env, chat))) return;
     if (!/^\/(help|start|today|orders|low|id)\b/i.test(text)) await tgSend(env, chat, '⏳ ثواني، بجهز الرد...');
-    await tgSend(env, chat, await answer(env, text));
+    await tgSend(env, chat, await answer(env, text, chat));
   } catch (e) {
     await audit(env, 'system', 'tg webhook error', e.message);
     try { const ch = (upd.message || upd.edited_message || {}).chat; if (ch && await allowed(env, ch.id)) await tgSend(env, ch.id, 'حصل خطأ: ' + String(e.message).slice(0, 300)); } catch (x) {}
