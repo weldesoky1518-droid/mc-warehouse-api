@@ -6,6 +6,9 @@ import { importChunk, home, lookup, lookupAll, compare, barcodeGaps, reorderList
 import { apiAsk, agent } from './ai.js';
 import { applyProposal, clearPriority } from './plan.js';
 import { tgWebhook, tgSetup } from './telegram.js';
+import { receivingCodes, receivingOpen, receivingScan, receivingUndo, receivingApprove, returnsScan, returnsUndo, putawayList, putawayDone, exceptionsList, exceptionUpdate, adjustAdd, adjustPending, adjustDecide, performance } from './stations.js';
+import { courierSummaryApi, courierListApi } from './courier.js';
+import { dailyReport, shortAlert } from './report.js';
 import { countExpected, countSubmit, handoverScan, handoverSummary } from './ops.js';
 
 const NOT_READY = 'الميزة دي لسه بتتنقل لنظام Cloudflare (المرحلة التالية). استخدم النسخة القديمة لحد ما تجهز.';
@@ -47,10 +50,26 @@ export const ROUTES = {
   handoverScan: { perm: 'handover', fn: (env, a, c) => handoverScan(env, a, c) },
   handoverSummary: { perm: 'handover', fn: env => handoverSummary(env) },
   usersList: { perm: 'users', fn: async env => ({ users: (await all(env, 'SELECT username,name,role,extra,active FROM users')).map(u => ({ ...u, active: !!u.active })), roles: Object.fromEntries((await all(env, 'SELECT role,perms FROM roles')).map(r => [r.role, r.perms])), perms: PERMS }) },
+  receivingCodes: { perm: 'receiving', fn: env => receivingCodes(env) },
+  receivingOpen: { perm: 'receiving', fn: (env, a) => receivingOpen(env, a) },
+  receivingScan: { perm: 'receiving', fn: (env, a, c) => receivingScan(env, a, c) },
+  receivingUndo: { perm: 'receiving', fn: (env, a, c) => receivingUndo(env, a, c) },
+  receivingApprove: { perm: 'receiving_approve', fn: (env, a, c) => receivingApprove(env, a, c) },
+  returnsScan: { perm: 'returns', fn: (env, a, c) => returnsScan(env, a, c) },
+  returnsUndo: { perm: 'returns', fn: (env, a, c) => returnsUndo(env, a, c) },
+  putawayList: { perm: 'putaway', fn: env => putawayList(env) },
+  putawayDone: { perm: 'putaway', fn: (env, a, c) => putawayDone(env, a, c) },
+  exceptionsList: { perm: 'exceptions', fn: (env, a) => exceptionsList(env, a) },
+  exceptionUpdate: { perm: 'exceptions', fn: (env, a, c) => exceptionUpdate(env, a, c) },
+  adjustAdd: { perm: 'adjust', fn: (env, a, c) => adjustAdd(env, a, c) },
+  adjustPending: { perm: 'adjust_approve', fn: env => adjustPending(env) },
+  adjustDecide: { perm: 'adjust_approve', fn: (env, a, c) => adjustDecide(env, a, c) },
+  courierSummary: { perm: 'courier', fn: (env, a) => courierSummaryApi(env, a) },
+  courierList: { perm: 'courier', fn: (env, a) => courierListApi(env, a) },
+  performance: { perm: 'performance', fn: (env, a) => performance(env, a) },
+  rulesList: { perm: null, fn: nr }, rulesSave: { perm: null, fn: nr }, rulesApply: { perm: null, fn: nr },
   userSave: { perm: 'users', fn: (env, a) => saveUser(env, a) }
 };
-['receivingCodes', 'receivingOpen', 'receivingScan', 'receivingUndo', 'receivingApprove', 'returnsScan', 'returnsUndo', 'putawayList', 'putawayDone', 'exceptionsList', 'exceptionUpdate', 'adjustAdd', 'adjustPending', 'adjustDecide', 'courierSummary', 'courierList', 'performance', 'rulesList', 'rulesSave', 'rulesApply']
-  .forEach(k => { ROUTES[k] = { perm: null, fn: nr }; });
 
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS', 'Access-Control-Max-Age': '86400' };
 const J = (o, status) => new Response(JSON.stringify(o), { status: status || 200, headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS } });
@@ -65,7 +84,27 @@ const MIGRATIONS = [
   'ALTER TABLE orders ADD COLUMN tracking TEXT DEFAULT \'\'',
   'CREATE TABLE IF NOT EXISTS count_results (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT, t INTEGER, user TEXT, location TEXT, upc TEXT, title TEXT, expected INTEGER, counted INTEGER, diff INTEGER, status TEXT)',
   'CREATE INDEX IF NOT EXISTS ix_count_t ON count_results(t)',
-  'CREATE TABLE IF NOT EXISTS handover (waybill TEXT PRIMARY KEY, t INTEGER, user TEXT, num TEXT, status TEXT, note TEXT)'
+  'CREATE TABLE IF NOT EXISTS handover (waybill TEXT PRIMARY KEY, t INTEGER, user TEXT, num TEXT, status TEXT, note TEXT)',
+  'CREATE TABLE IF NOT EXISTS receiving_data (code TEXT, upc TEXT, qty INTEGER, descr TEXT);',
+  'CREATE INDEX IF NOT EXISTS ix_rd_code ON receiving_data(code);',
+  'CREATE TABLE IF NOT EXISTS receiving_scan (id INTEGER PRIMARY KEY AUTOINCREMENT, upc TEXT, t INTEGER, user TEXT, code TEXT, status TEXT, location TEXT);',
+  'CREATE INDEX IF NOT EXISTS ix_rs_code ON receiving_scan(code);',
+  'CREATE TABLE IF NOT EXISTS receiving_sessions (code TEXT PRIMARY KEY, user TEXT, closed_at INTEGER, note TEXT);',
+  'CREATE TABLE IF NOT EXISTS returns_scan (id INTEGER PRIMARY KEY AUTOINCREMENT, sid TEXT, upc TEXT, t INTEGER, user TEXT, num TEXT DEFAULT \'\', match TEXT DEFAULT \'\', awb TEXT DEFAULT \'\', putaway INTEGER DEFAULT 0, location TEXT, cond TEXT);',
+  'CREATE INDEX IF NOT EXISTS ix_ret_sid ON returns_scan(sid);',
+  'CREATE TABLE IF NOT EXISTS scan_seen (id TEXT PRIMARY KEY, t INTEGER);',
+  'CREATE TABLE IF NOT EXISTS exceptions (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT, type TEXT, ref TEXT, upc TEXT, expected INTEGER, actual INTEGER, diff INTEGER, status TEXT DEFAULT \'Open\', resolved_by TEXT DEFAULT \'\', note TEXT DEFAULT \'\', assigned TEXT DEFAULT \'\', closed_at INTEGER DEFAULT 0);',
+  'CREATE UNIQUE INDEX IF NOT EXISTS ux_exc ON exceptions(type, ref, upc);',
+  'CREATE TABLE IF NOT EXISTS adjustments (id TEXT PRIMARY KEY, date TEXT, upc TEXT, qty INTEGER, reason TEXT, status TEXT DEFAULT \'\', requested_by TEXT, decided_by TEXT DEFAULT \'\');',
+  'CREATE TABLE IF NOT EXISTS pick_log (id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER, date TEXT, user TEXT, num TEXT, upc TEXT, action TEXT, qty INTEGER);',
+  'CREATE INDEX IF NOT EXISTS ix_pl_date ON pick_log(date);',
+  'ALTER TABLE courier ADD COLUMN items TEXT DEFAULT \'\';',
+  'ALTER TABLE courier ADD COLUMN returned_in TEXT DEFAULT \'\';',
+  'ALTER TABLE courier ADD COLUMN last_scan TEXT DEFAULT \'\';',
+  'ALTER TABLE courier ADD COLUMN vip INTEGER DEFAULT 0;',
+  'ALTER TABLE courier ADD COLUMN attempts INTEGER DEFAULT 0;',
+  'ALTER TABLE courier ADD COLUMN fee REAL DEFAULT 0;',
+  'ALTER TABLE courier ADD COLUMN first_seen INTEGER DEFAULT 0;'
 ];
 async function ensureInit(env) {
   if (!inited) inited = (async () => { for (const m of MIGRATIONS) { try { await env.DB.prepare(m).run(); } catch (e) { /* موجود قبل كده */ } } await seedRoles(env); })();
@@ -119,7 +158,10 @@ export default {
         const ordRunning = await kvGet(env, 'job_ord'), last = Number(await kvGet(env, 'last_ord_sync') || 0);
         if (ordRunning || (await kvGet(env, 'ord_dirty')) || Date.now() - last > 5 * 60000) {
           await run(env, 'DELETE FROM kv WHERE k=?', 'ord_dirty');
-          const s = await syncOrders(env, 'inc'); if (!s.partial) { await rebuildPicking(env); await kvSet(env, 'home_cache', ''); }
+          const s = await syncOrders(env, 'inc'); if (!s.partial) { await rebuildPicking(env); await kvSet(env, 'home_cache', ''); try { await shortAlert(env); } catch (e) {} }
+        }
+        try { await dailyReport(env); } catch (e) {
+          /* تقرير الصبح اختياري */
         }
       } catch (e) { await audit(env, 'cron', 'cron error', e.message); }
     })());

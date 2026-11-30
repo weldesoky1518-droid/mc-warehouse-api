@@ -67,6 +67,9 @@ export const DEFAULT_CONFIG = [
   ['AI.Enabled', 'Yes', 'تفعيل الذكاء الاصطناعي'],
   ['AI.Model', 'gemini-2.5-flash', 'موديل جيمينى'],
   ['AI.DailyLimit', '60', 'الحد اليومي لأسئلة الذكاء الاصطناعي'],
+  ['AI.ReportHour', '9', 'ساعة تقرير الصبح على تليجرام (بتوقيت القاهرة)'],
+  ['Telegram.Alerts', 'Yes', 'تنبيه تليجرام لما الأوردرات الناقصة تزيد 5 أو أكتر'],
+  ['Adjust.AutoLimit', '2', 'تسوية لحد كام قطعة بتتسجل من غير موافقة'],
   ['ShopifyApiVersion', '2025-10', 'نسخة Shopify API']
 ];
 const _cfgCache = new WeakMap();

@@ -1,4 +1,4 @@
-import { trim, num, normBarcode, resolveUpc, parseSku, isCancelled, natCmp, err, all, one, run, batch, prep, cfg, audit, kvSet, chunk } from './util.js';
+import { trim, num, normBarcode, resolveUpc, parseSku, isCancelled, natCmp, err, all, one, run, batch, prep, cfg, audit, kvSet, chunk, dstr } from './util.js';
 export const HOLD_ACTIVE = 'واقف', HOLD_BACK = 'رجع للتحضير', HOLD_FULFILLED = 'اتجهز', HOLD_CANCELLED = 'اتلغى';
 export const NO_LOC = '⚠ بدون مكان';
 export async function cancelTokens(env) { return (await cfg(env, 'Picking.CancelTags', 'cancel,ملغي')).toLowerCase().split(',').map(trim).filter(Boolean); }
@@ -91,10 +91,22 @@ export async function pickingList(env, a) {
     rows: page.map(r => ({ k: r.k, done: !!r.done, date: r.cdate, cat: r.category, loc: r.location, loc2: r.location2, qty: r.qty, sku: r.sku, cs: r.cs, title: r.title, order: r.num, upc: r.upc, flags: r.flags, short: r.short, ready: !!r.ready, cust: '', oid: r.oid || '' })) };
 }
 export async function pickingDone(env, keys, done, user) {
-  let n = 0; const st = [];
-  for (const k of keys.slice(0, 500)) st.push(prep(env, 'UPDATE picking SET done=?, done_by=?, done_at=? WHERE k=? AND done<>?', done ? 1 : 0, user, Date.now(), k, done ? 1 : 0));
-  const rs = []; for (const c of chunk(st, 90)) rs.push(...await env.DB.batch(c));
-  rs.forEach(r => { n += (r.meta && r.meta.changes) || 0; });
+  keys = keys.slice(0, 500); let n = 0; const rows = [];
+  for (const c of chunk(keys, 90)) rows.push(...await all(env, `SELECT k,num,upc,qty,done FROM picking WHERE k IN (${c.map(() => '?').join(',')})`, ...c));
+  const target = done ? 1 : 0, ch = rows.filter(r => (r.done ? 1 : 0) !== target), now = Date.now(), ds = dstr(now), st = [];
+  for (const r of ch) {
+    st.push(prep(env, 'UPDATE picking SET done=?, done_by=?, done_at=? WHERE k=?', target, user, now, r.k));
+    st.push(prep(env, 'INSERT INTO pick_log(t,date,user,num,upc,action,qty) VALUES(?,?,?,?,?,?,?)', now, ds, user, r.num, r.upc || '', done ? 'done' : 'undone', r.qty || 0));
+  }
+  for (const c of chunk(st, 90)) await env.DB.batch(c);
+  n = ch.length;
+  const nums = [...new Set(ch.map(r => r.num))], ev = [];
+  for (const num of nums) {
+    const left = await one(env, 'SELECT COUNT(*) n FROM picking WHERE num=? AND done=0', num);
+    if (done && left.n === 0) ev.push(prep(env, 'INSERT INTO pick_log(t,date,user,num,upc,action,qty) VALUES(?,?,?,?,?,?,?)', now, ds, user, num, '', 'order_done', 0));
+    if (!done && left.n > 0) ev.push(prep(env, 'INSERT INTO pick_log(t,date,user,num,upc,action,qty) VALUES(?,?,?,?,?,?,?)', now, ds, user, num, '', 'order_open', 0));
+  }
+  await batch(env, ev);
   return { changed: n };
 }
 export async function holdOrders(env, nums, reasons, by) {

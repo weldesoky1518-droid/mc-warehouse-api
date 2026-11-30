@@ -1,6 +1,8 @@
 import { trim, num, normBarcode, parseSku, skuUpc, natCmp, err, all, one, run, batch, prep, cfg, audit, kvGet, kvSet, chunk, dstr } from './util.js';
 import { cancelTokens } from './picking.js';
 import { accuracyKpi } from './ops.js';
+import { importCourier } from './courier.js';
+import { importReceiving } from './stations.js';
 
 /* ================= الاستيراد (دفعات من التطبيق) ================= */
 const RX = {
@@ -40,25 +42,8 @@ async function importOnHand(env, vals) {
   const msg = `On Hand: ${st.rows} صنف | جديد ${added} | اتغيّر ${changed} | اختفى ${gone}\nاستبعدت: إجمالي ${st.grandTotal} | فاضي ${st.blank} | باركود مكرر اتجمّع ${st.dupBarcode} | سالب ${st.negative}`;
   return { ...st, added, changed, gone, message: msg };
 }
-const COURIER_HDR = { 'waybill': 'waybill', 'waybill status': 'status', 'prodcut type': 'type', 'product type': 'type', 'client order no.': 'num', 'order account name': 'account', 'collection time': 'collected', 'sign time': 'signed', 'abnormal parcel description': 'reason', 'cod amount': 'cod', 'pickup information': 'pickup' };
-async function importCourier(env, vals) {
-  let hr = -1; for (let i = 0; i < Math.min(15, vals.length) && hr < 0; i++) if ((vals[i] || []).some(c => /^waybill$/i.test(trim(c)))) hr = i;
-  if (hr < 0) throw err('BAD_INPUT', 'مش لاقي عمود Waybill في الملف.');
-  const col = {}; vals[hr].forEach((h, k) => { const key = COURIER_HDR[trim(h).toLowerCase()]; if (key && col[key] === undefined) col[key] = k; });
-  if (col.status === undefined) throw err('BAD_INPUT', 'مش لاقي عمود Waybill status.');
-  const g = (r, k) => col[k] === undefined ? '' : r[col[k]], stm = []; let n = 0, bad = 0; const now = Date.now();
-  for (let i = hr + 1; i < vals.length; i++) {
-    const r = vals[i] || [], wb = trim(g(r, 'waybill')).replace(/\s/g, ''); if (!wb) { if (r.some(c => trim(c))) bad++; continue; }
-    const pcs = (String(g(r, 'pickup')).match(/-\s*\d{6,14}(?!\d)/g) || []).length, on = (String(g(r, 'num')).match(/\d{3,}/) || [''])[0], acct = trim(g(r, 'account')).replace(/[（(].*$/, '').trim();
-    stm.push(prep(env, `INSERT INTO courier(waybill,status,type,num,account,collected,signed,reason,cod,pieces,updated) VALUES(?,?,?,?,?,?,?,?,?,?,?)
-      ON CONFLICT(waybill) DO UPDATE SET status=excluded.status,type=excluded.type,num=excluded.num,signed=excluded.signed,reason=excluded.reason,pieces=excluded.pieces,updated=excluded.updated`,
-      wb, trim(g(r, 'status')), trim(g(r, 'type')) || 'Standard', on, acct, trim(g(r, 'collected')).slice(0, 19), trim(g(r, 'signed')).slice(0, 19), trim(g(r, 'reason')), num(g(r, 'cod')), pcs, now)); n++;
-  }
-  await batch(env, stm);
-  return { total: n, skipped: bad, message: `شحن J&T: ${n} بوليصة اتسجّلت/اتحدّثت` + (bad ? ` | تخطيت ${bad} صف من غير Waybill` : '') };
-}
 export async function importChunk(env, a, c) {
-  const kind = a.kind; if (!['onhand', 'courier', 'sales'].includes(kind)) throw err('BAD_INPUT', 'نوع الملف غير معروف');
+  const kind = a.kind; if (!['onhand', 'courier', 'sales', 'receiving'].includes(kind)) throw err('BAD_INPUT', 'نوع الملف غير معروف');
   const rows = a.rows || [], seq = Number(a.seq) || 0; if (!rows.length && !a.last) throw err('BAD_INPUT', 'مفيش بيانات'); if (rows.length > 3000) throw err('BAD_INPUT', 'الدفعة كبيرة');
   if (seq === 0) await run(env, 'DELETE FROM import_stage WHERE kind=?', kind);
   await batch(env, rows.map((r, i) => prep(env, 'INSERT INTO import_stage(kind,seq,i,row) VALUES(?,?,?,?)', kind, seq, i, JSON.stringify(r))));
@@ -68,6 +53,7 @@ export async function importChunk(env, a, c) {
   let res;
   if (kind === 'onhand') res = await importOnHand(env, vals);
   else if (kind === 'courier') res = await importCourier(env, vals);
+  else if (kind === 'receiving') res = await importReceiving(env, vals);
   else throw err('BAD_INPUT', 'استيراد ملف المبيعات بيتم تلقائي من Shopify (مش محتاج ملف).');
   await kvSet(env, 'home_cache', ''); await audit(env, c.user.username, 'import ' + kind, res.message);
   return { done: true, message: res.message };
