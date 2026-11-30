@@ -8,6 +8,7 @@ import { applyProposal, clearPriority } from './plan.js';
 import { tgWebhook, tgSetup } from './telegram.js';
 import { receivingCodes, receivingOpen, receivingScan, receivingUndo, receivingApprove, returnsScan, returnsUndo, putawayList, putawayDone, exceptionsList, exceptionUpdate, adjustAdd, adjustPending, adjustDecide, performance } from './stations.js';
 import { courierSummaryApi, courierListApi } from './courier.js';
+import { analytics } from './analytics.js';
 import { lostMoney } from './money.js';
 import { dailyReport, shortAlert } from './report.js';
 import { countExpected, countSubmit, handoverScan, handoverSummary } from './ops.js';
@@ -67,6 +68,7 @@ export const ROUTES = {
   adjustDecide: { perm: 'adjust_approve', fn: (env, a, c) => adjustDecide(env, a, c) },
   courierSummary: { perm: 'courier', fn: (env, a) => courierSummaryApi(env, a) },
   courierList: { perm: 'courier', fn: (env, a) => courierListApi(env, a) },
+  analytics: { perm: 'dashboard', fn: (env, a) => analytics(env, a) },
   lostMoney: { perm: 'dashboard', fn: env => lostMoney(env) },
   performance: { perm: 'performance', fn: (env, a) => performance(env, a) },
   rulesList: { perm: null, fn: nr }, rulesSave: { perm: null, fn: nr }, rulesApply: { perm: null, fn: nr },
