@@ -17,10 +17,24 @@ CREATE TABLE IF NOT EXISTS holds (num TEXT PRIMARY KEY, reason TEXT, status TEXT
 CREATE TABLE IF NOT EXISTS barcode_gaps (id INTEGER PRIMARY KEY AUTOINCREMENT, num TEXT, sku TEXT, variant TEXT, bc TEXT, su TEXT, issue TEXT, used TEXT);
 CREATE TABLE IF NOT EXISTS locations (code TEXT PRIMARY KEY, warehouse TEXT, cabinet TEXT, shelf TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS import_stage (kind TEXT, seq INTEGER, i INTEGER, row TEXT);
-CREATE TABLE IF NOT EXISTS courier (waybill TEXT PRIMARY KEY, status TEXT, type TEXT, num TEXT, account TEXT, collected TEXT, signed TEXT, reason TEXT, cod REAL, pieces INTEGER, updated INTEGER);
+CREATE TABLE IF NOT EXISTS courier (waybill TEXT PRIMARY KEY, status TEXT, type TEXT, num TEXT, account TEXT, collected TEXT, signed TEXT, reason TEXT, cod REAL, pieces INTEGER, updated INTEGER, items TEXT DEFAULT '', returned_in TEXT DEFAULT '', last_scan TEXT DEFAULT '', vip INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, fee REAL DEFAULT 0, first_seen INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS proposals (id TEXT PRIMARY KEY, kind TEXT, summary TEXT, payload TEXT, by TEXT, at INTEGER, status TEXT DEFAULT 'open');
 CREATE TABLE IF NOT EXISTS ai_usage (day TEXT PRIMARY KEY, n INTEGER DEFAULT 0);
 -- المرحلة B1
 CREATE TABLE IF NOT EXISTS count_results (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT, t INTEGER, user TEXT, location TEXT, upc TEXT, title TEXT, expected INTEGER, counted INTEGER, diff INTEGER, status TEXT);
 CREATE INDEX IF NOT EXISTS ix_count_t ON count_results(t);
 CREATE TABLE IF NOT EXISTS handover (waybill TEXT PRIMARY KEY, t INTEGER, user TEXT, num TEXT, status TEXT, note TEXT);
+
+CREATE TABLE IF NOT EXISTS receiving_data (code TEXT, upc TEXT, qty INTEGER, descr TEXT);
+CREATE INDEX IF NOT EXISTS ix_rd_code ON receiving_data(code);
+CREATE TABLE IF NOT EXISTS receiving_scan (id INTEGER PRIMARY KEY AUTOINCREMENT, upc TEXT, t INTEGER, user TEXT, code TEXT, status TEXT, location TEXT);
+CREATE INDEX IF NOT EXISTS ix_rs_code ON receiving_scan(code);
+CREATE TABLE IF NOT EXISTS receiving_sessions (code TEXT PRIMARY KEY, user TEXT, closed_at INTEGER, note TEXT);
+CREATE TABLE IF NOT EXISTS returns_scan (id INTEGER PRIMARY KEY AUTOINCREMENT, sid TEXT, upc TEXT, t INTEGER, user TEXT, num TEXT DEFAULT '', match TEXT DEFAULT '', awb TEXT DEFAULT '', putaway INTEGER DEFAULT 0, location TEXT, cond TEXT);
+CREATE INDEX IF NOT EXISTS ix_ret_sid ON returns_scan(sid);
+CREATE TABLE IF NOT EXISTS scan_seen (id TEXT PRIMARY KEY, t INTEGER);
+CREATE TABLE IF NOT EXISTS exceptions (id INTEGER PRIMARY KEY AUTOINCREMENT, date TEXT, type TEXT, ref TEXT, upc TEXT, expected INTEGER, actual INTEGER, diff INTEGER, status TEXT DEFAULT 'Open', resolved_by TEXT DEFAULT '', note TEXT DEFAULT '', assigned TEXT DEFAULT '', closed_at INTEGER DEFAULT 0);
+CREATE UNIQUE INDEX IF NOT EXISTS ux_exc ON exceptions(type, ref, upc);
+CREATE TABLE IF NOT EXISTS adjustments (id TEXT PRIMARY KEY, date TEXT, upc TEXT, qty INTEGER, reason TEXT, status TEXT DEFAULT '', requested_by TEXT, decided_by TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS pick_log (id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER, date TEXT, user TEXT, num TEXT, upc TEXT, action TEXT, qty INTEGER);
+CREATE INDEX IF NOT EXISTS ix_pl_date ON pick_log(date);
