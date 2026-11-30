@@ -8,6 +8,7 @@ import { applyProposal, clearPriority } from './plan.js';
 import { tgWebhook, tgSetup } from './telegram.js';
 import { receivingCodes, receivingOpen, receivingScan, receivingUndo, receivingApprove, returnsScan, returnsUndo, putawayList, putawayDone, exceptionsList, exceptionUpdate, adjustAdd, adjustPending, adjustDecide, performance } from './stations.js';
 import { courierSummaryApi, courierListApi } from './courier.js';
+import { lostMoney } from './money.js';
 import { dailyReport, shortAlert } from './report.js';
 import { countExpected, countSubmit, handoverScan, handoverSummary } from './ops.js';
 
@@ -66,6 +67,7 @@ export const ROUTES = {
   adjustDecide: { perm: 'adjust_approve', fn: (env, a, c) => adjustDecide(env, a, c) },
   courierSummary: { perm: 'courier', fn: (env, a) => courierSummaryApi(env, a) },
   courierList: { perm: 'courier', fn: (env, a) => courierListApi(env, a) },
+  lostMoney: { perm: 'dashboard', fn: env => lostMoney(env) },
   performance: { perm: 'performance', fn: (env, a) => performance(env, a) },
   rulesList: { perm: null, fn: nr }, rulesSave: { perm: null, fn: nr }, rulesApply: { perm: null, fn: nr },
   userSave: { perm: 'users', fn: (env, a) => saveUser(env, a) }
@@ -85,6 +87,8 @@ const MIGRATIONS = [
   'CREATE TABLE IF NOT EXISTS count_results (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT, t INTEGER, user TEXT, location TEXT, upc TEXT, title TEXT, expected INTEGER, counted INTEGER, diff INTEGER, status TEXT)',
   'CREATE INDEX IF NOT EXISTS ix_count_t ON count_results(t)',
   'CREATE TABLE IF NOT EXISTS handover (waybill TEXT PRIMARY KEY, t INTEGER, user TEXT, num TEXT, status TEXT, note TEXT)',
+  'ALTER TABLE shopify_variants ADD COLUMN vid TEXT',
+  'CREATE UNIQUE INDEX IF NOT EXISTS ux_sv_vid ON shopify_variants(vid)',
   'CREATE TABLE IF NOT EXISTS receiving_data (code TEXT, upc TEXT, qty INTEGER, descr TEXT);',
   'CREATE INDEX IF NOT EXISTS ix_rd_code ON receiving_data(code);',
   'CREATE TABLE IF NOT EXISTS receiving_scan (id INTEGER PRIMARY KEY AUTOINCREMENT, upc TEXT, t INTEGER, user TEXT, code TEXT, status TEXT, location TEXT);',

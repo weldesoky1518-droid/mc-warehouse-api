@@ -46,9 +46,9 @@ export async function importChunk(env, a, c) {
   const kind = a.kind; if (!['onhand', 'courier', 'sales', 'receiving'].includes(kind)) throw err('BAD_INPUT', 'نوع الملف غير معروف');
   const rows = a.rows || [], seq = Number(a.seq) || 0; if (!rows.length && !a.last) throw err('BAD_INPUT', 'مفيش بيانات'); if (rows.length > 3000) throw err('BAD_INPUT', 'الدفعة كبيرة');
   if (seq === 0) await run(env, 'DELETE FROM import_stage WHERE kind=?', kind);
-  await batch(env, rows.map((r, i) => prep(env, 'INSERT INTO import_stage(kind,seq,i,row) VALUES(?,?,?,?)', kind, seq, i, JSON.stringify(r))));
+  if (rows.length) await run(env, 'INSERT INTO import_stage(kind,seq,i,row) VALUES(?,?,?,?)', kind, seq, 0, JSON.stringify(rows));   // صف واحد لكل دفعة (توفير كتابة)
   if (!a.last) return { ok: true, seq };
-  const vals = (await all(env, 'SELECT row FROM import_stage WHERE kind=? ORDER BY seq,i', kind)).map(r => JSON.parse(r.row));
+  const vals = (await all(env, 'SELECT row FROM import_stage WHERE kind=? ORDER BY seq,i', kind)).flatMap(r => JSON.parse(r.row));
   await run(env, 'DELETE FROM import_stage WHERE kind=?', kind);
   let res;
   if (kind === 'onhand') res = await importOnHand(env, vals);

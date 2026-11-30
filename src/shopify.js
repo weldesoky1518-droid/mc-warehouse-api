@@ -49,18 +49,29 @@ export async function syncVariants(env, opts) {
   opts = opts || {};
   const pages = Number(await cfg(env, 'Sync.PagesPerRun', '10')) || 10, state = JSON.parse((await kvGet(env, 'job_inv')) || 'null');
   let st = state && Date.now() - state.t < 6 * 3600000 ? state : null, gen = st ? st.gen : Date.now();
-  let cursor = st ? st.cursor : null, count = st ? st.count : 0, more = true, n = 0;
-  const q = 'query($c:String){ productVariants(first:250, after:$c){ pageInfo{hasNextPage endCursor} nodes{ sku barcode title inventoryQuantity product{title} } } }';
+  let cursor = st ? st.cursor : null, count = st ? st.count : 0, page = st ? (st.page || 0) : 0, more = true, n = 0;
+  const q = 'query($c:String){ productVariants(first:250, after:$c){ pageInfo{hasNextPage endCursor} nodes{ id sku barcode title inventoryQuantity product{title} } } }';
   while (more && n < pages) {
-    const d = (await gql(env, q, { c: cursor })).productVariants;
-    await batch(env, d.nodes.map(v => prep(env, 'INSERT INTO shopify_variants(upc,sku,title,available,gen) VALUES(?,?,?,?,?)', normBarcode(v.barcode), trim(v.sku),
-      (v.product ? v.product.title : '') + (v.title && v.title !== 'Default Title' ? ' - ' + v.title : ''), num(v.inventoryQuantity), gen)));
-    count += d.nodes.length; n++; cursor = d.pageInfo.hasNextPage ? d.pageInfo.endCursor : null; more = !!cursor;
+    const d = (await gql(env, q, { c: cursor })).productVariants, ids = [];
+    // كتابة الصفوف اللي اتغيّرت بس: لو الصنف زي ما هو الجملة مش بتكتب حاجة (بتوفّر حد الكتابة اليومي في D1)
+    await batch(env, d.nodes.map(v => {
+      const vid = trim(v.id) || (trim(v.sku) + '|' + normBarcode(v.barcode)); ids.push(vid);
+      const upc = normBarcode(v.barcode), sku = trim(v.sku), title = (v.product ? v.product.title : '') + (v.title && v.title !== 'Default Title' ? ' - ' + v.title : ''), av = num(v.inventoryQuantity);
+      return prep(env, `INSERT INTO shopify_variants(vid,upc,sku,title,available,gen) VALUES(?,?,?,?,?,0)
+        ON CONFLICT(vid) DO UPDATE SET upc=excluded.upc, sku=excluded.sku, title=excluded.title, available=excluded.available
+        WHERE upc IS NOT excluded.upc OR sku IS NOT excluded.sku OR title IS NOT excluded.title OR available IS NOT excluded.available`, vid, upc, sku, title, av);
+    }));
+    await kvSet(env, 'seen:' + gen + ':' + page, JSON.stringify(ids));
+    count += d.nodes.length; n++; page++; cursor = d.pageInfo.hasNextPage ? d.pageInfo.endCursor : null; more = !!cursor;
   }
-  if (more) { await kvSet(env, 'job_inv', JSON.stringify({ cursor, gen, count, t: st ? st.t : Date.now() })); return { partial: true, rows: count }; }
-  await run(env, 'DELETE FROM shopify_variants WHERE gen<>?', gen);
+  if (more) { await kvSet(env, 'job_inv', JSON.stringify({ cursor, gen, count, page, t: st ? st.t : Date.now() })); return { partial: true, rows: count }; }
+  // مسح الأصناف اللي اتشالت من Shopify (وأي صفوف قديمة من غير vid)
+  const seen = new Set(); (await all(env, "SELECT v FROM kv WHERE k LIKE ?", 'seen:' + gen + ':%')).forEach(r => { try { JSON.parse(r.v).forEach(x => seen.add(x)); } catch (e) {} });
+  const gone = (await all(env, 'SELECT id, vid FROM shopify_variants')).filter(r => !r.vid || !seen.has(r.vid)).map(r => r.id);
+  if (seen.size >= count * 0.9) for (let i = 0; i < gone.length; i += 90) await env.DB.batch(gone.slice(i, i + 90).map(id => prep(env, 'DELETE FROM shopify_variants WHERE id=?', id)));
+  await run(env, "DELETE FROM kv WHERE k LIKE 'seen:%'");
   await kvDel(env, 'job_inv'); await kvSet(env, 'last_sync', new Date().toLocaleString('sv-SE', { timeZone: env.TZ || 'Africa/Cairo' }).slice(0, 16)); await kvSet(env, 'last_inv_sync', String(Date.now()));
-  await audit(env, '', 'syncVariants', count + ' variants');
+  await audit(env, '', 'syncVariants', count + ' variants, removed ' + gone.length);
   return { partial: false, rows: count };
 }
 

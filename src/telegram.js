@@ -1,8 +1,9 @@
 import { trim, all, one, run, cfg, kvGet, kvSet, audit, err } from './util.js';
 import { home, reorderRows } from './data.js';
 import { agent } from './ai.js';
+import { lostMoney } from './money.js';
 import { userPerms } from './auth.js';
-const HELP = 'الأوامر:\n/today ملخص النهارده\n/orders حالة الأوردرات\n/low الأصناف اللي هتخلص\n/plan أعمل إيه دلوقتي؟\n/id رقم الشات\nأو اكتب أي سؤال عادي.';
+const HELP = 'الأوامر:\n/today ملخص النهارده\n/orders حالة الأوردرات\n/low الأصناف اللي هتخلص\n/plan أعمل إيه دلوقتي؟\n/money الفلوس الضايعة\n/id رقم الشات\nأو اكتب أي سؤال عادي.';
 export async function tgSend(env, chat, text) {
   if (!env.TG_TOKEN) return false;
   try { const r = await (env.fetch || fetch)(`https://api.telegram.org/bot${env.TG_TOKEN}/sendMessage`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ chat_id: String(chat), text: String(text).slice(0, 4000) }) }); return r.status === 200; }
@@ -14,6 +15,7 @@ async function answer(env, text, chat) {
   if (cmd === '/id') return 'رقم الشات: ' + chat;
   if (cmd === '/help' || cmd === '/start' || !text) return HELP;
   if (cmd === '/today') { const m = await home(env); return `ملخص اليوم\nOn Hand: ${m.erp} قطعة (${m.erpItems} صنف)\nShopify: ${m.shopifyAll} قطعة\nأوردرات للتحضير: ${m.orders} (جاهزة ${m.readyOrders}، فيها نقص ${m.shortOrders})\nأصناف فيها فرق: ${m.gapES}\nبدون مكان: ${m.noLoc}`; }
+  if (cmd === '/money') { const m = await lostMoney(env); return `الفلوس الضايعة: ${m.total} جنيه\nمرتجعات ما وصلتش: ${m.returns.notReceivedCount} شحنة (${m.returns.notReceivedValue} جنيه)\nاستلام ناقص: ${m.returns.partialCount} شحنة (${m.returns.partialValue} جنيه)\nأوردرات واقفة لنقص: ${m.shortage.orders} (${m.shortage.value} جنيه)`; }
   if (cmd === '/orders') { const m = await home(env); return `أوردرات للتحضير: ${m.orders}\nجاهزة كلها: ${m.readyOrders}\nفيها نقص: ${m.shortOrders}\nالقطع: ${m.pieces} (اتجهز ${m.pickedPieces})`; }
   if (cmd === '/low') { const r = (await reorderRows(env)).rows.slice(0, 10); return r.length ? 'هيخلص قريب:\n' + r.map(x => `${x.sku} — متاح ${x.avail}، يكفي ${x.cover} يوم، اطلب ${x.suggest}`).join('\n') : 'مفيش أصناف قربت تخلص.'; }
   const q = cmd === '/plan' ? 'أعمل إيه دلوقتي؟ رتّب لي أهم 3 أولويات للنهارده مع حل محدد لكل مشكلة.' : text;
@@ -26,7 +28,7 @@ export async function tgWebhook(env, upd) {
     const msg = upd.message || upd.edited_message; if (!msg || !msg.chat) return; const chat = msg.chat.id, text = trim(msg.text || '');
     if (/^\/(id|start)\b/i.test(text) && !(await allowed(env, chat))) { await tgSend(env, chat, 'رقم الشات بتاعك: ' + chat + '\nادّيه لمدير المخزن عشان يضيفك.'); return; }
     if (!(await allowed(env, chat))) return;
-    if (!/^\/(help|start|today|orders|low|id)\b/i.test(text)) await tgSend(env, chat, '⏳ ثواني، بجهز الرد...');
+    if (!/^\/(help|start|today|orders|low|id|money)\b/i.test(text)) await tgSend(env, chat, '⏳ ثواني، بجهز الرد...');
     await tgSend(env, chat, await answer(env, text, chat));
   } catch (e) {
     await audit(env, 'system', 'tg webhook error', e.message);
