@@ -50,6 +50,14 @@ export async function batch(env, stmts) { for (const c of chunk(stmts, 90)) if (
 export const prep = (env, sql, ...p) => env.DB.prepare(sql).bind(...p);
 
 export const DEFAULT_CONFIG = [
+  ['Backup.Enabled', 'Yes', 'نسخة احتياطية يومية على Google Sheet (لازم BACKUP_URL و BACKUP_TOKEN)'],
+  ['Backup.Hour', '4', 'ساعة النسخ الاحتياطي (توقيت القاهرة)'],
+  ['Backup.Days', '60', 'عدد أيام الأوردرات في النسخة'],
+  ['Chat.Enabled', 'Yes', 'مساعد العملاء شغال (Yes/No)'],
+  ['Chat.StoreUrl', '', 'رابط المتجر لروابط المنتجات في الشات، مثال https://yourstore.com'],
+  ['Chat.DailyLimit', '500', 'أقصى عدد ردود ذكية في اليوم قبل التحويل لموظف'],
+  ['Chat.PerIpHour', '30', 'أقصى رسائل للعميل الواحد في الساعة'],
+  ['Chat.Model', '@cf/meta/llama-3.3-70b-instruct-fp8-fast', 'موديل Workers AI للشات'],
   ['Late.Days', '3', 'الأوردر المتأخر: عمره أكتر من كام يوم'],
   ['Picking.CancelTags', 'cancel,ملغي', 'كلمات في التاج تعني إن الأوردر ملغي (مفصولة بفاصلة)'],
   ['Picking.DaysBack', '30', 'أقدم أوردر يتسحب للتحضير (أيام). 0 = الكل'],
@@ -86,3 +94,6 @@ export async function audit(env, user, action, detail) { try { await run(env, 'I
 export async function kvGet(env, k) { const r = await one(env, 'SELECT v FROM kv WHERE k=?', k); return r ? r.v : null; }
 export async function kvSet(env, k, v) { await run(env, 'INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v', k, v === null ? null : String(v)); }
 export async function kvDel(env, k) { await run(env, 'DELETE FROM kv WHERE k=?', k); }
+
+/** خطأ حد الكتابة اليومي في D1 */
+export const isLimitErr = e => /free tier daily|row write limit|exceeded D1|exceeded.*limit/i.test(String((e && e.message) || e || ''));

@@ -99,7 +99,7 @@ export async function home(env) {
   m.gapRows = (await all(env, `SELECT sku, title, upc, erp_qty-shopify AS g FROM products WHERE in_erp=1 AND shopify IS NOT NULL AND erp_qty<>shopify ORDER BY ABS(erp_qty-shopify) DESC LIMIT 10`)).map(x => [(x.sku || x.upc) + ' ' + trim(x.title).slice(0, 14), x.g]);
   m.catRows = (await all(env, `SELECT COALESCE(NULLIF(category,''),'—') c, SUM(erp_qty) e, SUM(COALESCE(shopify,0)) s FROM products WHERE in_erp=1 GROUP BY c ORDER BY e DESC LIMIT 8`)).map(x => [x.c, 0, x.e, x.s]);
   m.demRows = (await all(env, `SELECT COALESCE(NULLIF(sku,''),upc) n, SUM(qty) q FROM picking WHERE upc<>'' GROUP BY upc ORDER BY q DESC LIMIT 10`)).map(x => [x.n, x.q, 0]);
-  m._t = Date.now(); await kvSet(env, 'home_cache', JSON.stringify(m)); return m;
+  m._t = Date.now(); try { await kvSet(env, 'home_cache', JSON.stringify(m)); } catch (e) { /* قراءة بس لو الكتابة واقفة */ } return m;
 }
 
 /* ================= استعلام ================= */

@@ -55,7 +55,7 @@ export async function login(env, a) {
     await run(env, 'UPDATE users SET failed=?, locked_until=? WHERE username=?', lock ? 0 : f, lock, un);
     throw err('BAD_LOGIN', 'اسم المستخدم أو الـ PIN غلط');
   }
-  await run(env, 'UPDATE users SET failed=0, locked_until=0, last_login=? WHERE username=?', Date.now(), un);
+  try { await run(env, 'UPDATE users SET failed=0, locked_until=0, last_login=? WHERE username=?', Date.now(), un); } catch (e) { /* مش حرج: الدخول لازم يشتغل حتى لو حد الكتابة خلص */ }
   const t = await makeToken(env, u);
   await audit(env, un, 'login', '');
   return { token: t.token, exp: t.exp, user: await publicUser(env, u) };

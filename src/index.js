@@ -8,6 +8,9 @@ import { applyProposal, clearPriority } from './plan.js';
 import { tgWebhook, tgSetup } from './telegram.js';
 import { receivingCodes, receivingOpen, receivingScan, receivingUndo, receivingApprove, returnsScan, returnsUndo, putawayList, putawayDone, exceptionsList, exceptionUpdate, adjustAdd, adjustPending, adjustDecide, performance } from './stations.js';
 import { courierSummaryApi, courierListApi } from './courier.js';
+import { chatApi } from './customer.js';
+import { isLimitErr } from './util.js';
+import { backupNow, dailyBackup } from './backup.js';
 import { analytics } from './analytics.js';
 import { lostMoney } from './money.js';
 import { dailyReport, shortAlert } from './report.js';
@@ -69,6 +72,7 @@ export const ROUTES = {
   courierSummary: { perm: 'courier', fn: (env, a) => courierSummaryApi(env, a) },
   courierList: { perm: 'courier', fn: (env, a) => courierListApi(env, a) },
   analytics: { perm: 'dashboard', fn: (env, a) => analytics(env, a) },
+  backupNow: { perm: 'config', fn: env => backupNow(env) },
   lostMoney: { perm: 'dashboard', fn: env => lostMoney(env) },
   performance: { perm: 'performance', fn: (env, a) => performance(env, a) },
   rulesList: { perm: null, fn: nr }, rulesSave: { perm: null, fn: nr }, rulesApply: { perm: null, fn: nr },
@@ -85,6 +89,7 @@ const SETUP_HTML = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-
 <script>async function go(path,b){o.textContent='...';try{const r=await fetch(path,{method:'POST',body:JSON.stringify(b)});o.textContent=JSON.stringify(await r.json(),null,1)}catch(e){o.textContent=e.message}}</script></html>`;
 let inited = null;
 const MIGRATIONS = [
+  'CREATE TABLE IF NOT EXISTS catalog (vid TEXT PRIMARY KEY, price REAL, ptype TEXT, tags TEXT, handle TEXT) WITHOUT ROWID',
   'ALTER TABLE orders ADD COLUMN tracking TEXT DEFAULT \'\'',
   'CREATE TABLE IF NOT EXISTS count_results (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT, t INTEGER, user TEXT, location TEXT, upc TEXT, title TEXT, expected INTEGER, counted INTEGER, diff INTEGER, status TEXT)',
   'CREATE INDEX IF NOT EXISTS ix_count_t ON count_results(t)',
@@ -113,7 +118,7 @@ const MIGRATIONS = [
   'ALTER TABLE courier ADD COLUMN first_seen INTEGER DEFAULT 0;'
 ];
 async function ensureInit(env) {
-  if (!inited) inited = (async () => { for (const m of MIGRATIONS) { try { await env.DB.prepare(m).run(); } catch (e) { /* موجود قبل كده */ } } await seedRoles(env); })();
+  if (!inited) inited = (async () => { for (const m of MIGRATIONS) { try { await env.DB.prepare(m).run(); } catch (e) { /* موجود قبل كده */ } } try { await seedRoles(env); } catch (e) { /* القراءة تكمّل حتى لو الكتابة واقفة */ } })();
   return inited;
 }
 export async function dispatch(env, req) {
@@ -145,10 +150,12 @@ export default {
       if (url.pathname === '/setup') return J({ ok: true, data: await setup(env, body) });
       if (url.pathname.startsWith('/tg/')) { if (url.pathname.slice(4) !== env.TG_HOOK) return new Response('ok'); const p = tgWebhook(env, body); ctx.waitUntil(p); return new Response('ok'); }
       if (url.pathname === '/tg-setup') { return J({ ok: true, data: await tgSetup(env, body, url.origin) }); }
+      if (url.pathname === '/chat') return J({ ok: true, data: await chatApi(env, body, request) });
       if (url.pathname === '/shopify-webhook') { await kvSet(env, 'ord_dirty', '1'); return new Response('ok'); }
       const t0 = Date.now(), data = await dispatch(env, body);
       return J({ ok: true, data, ms: Date.now() - t0 });
     } catch (e) {
+      if (isLimitErr(e)) return J({ ok: false, code: 'DB_LIMIT', error: 'قاعدة البيانات وصلت حد الكتابة اليومي. القراءة شغالة، والعمليات المهمة بتتحفظ على جهازك وتتبعت تلقائي أول ما الحد يرجع.' });
       const code = e.apiCode || 'ERROR'; if (code === 'ERROR') { try { await audit(env, 'api', 'api error', e.message); } catch (x) {} }
       return J({ ok: false, code, error: code === 'ERROR' ? e.message : e.message });
     }
@@ -156,6 +163,7 @@ export default {
   /** كل 5 دقايق: يكمّل السحب الجاري، وينزّل التغييرات، ويحدّث التحضير */
   async scheduled(event, env, ctx) {
     ctx.waitUntil((async () => {
+      try { await ensureInit(env); await dailyBackup(env); } catch (e) { try { await audit(env, 'cron', 'backup error', e.message); } catch (x) {} }
       try {
         if (!shopifyConfigured(env)) return;
         await ensureInit(env);
