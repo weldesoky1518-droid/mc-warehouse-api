@@ -13,3 +13,5 @@ crons = ["*/5 * * * *"]
 
 [vars]
 TZ = "Africa/Cairo"
+[ai]
+binding = "AI"
