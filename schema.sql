@@ -39,3 +39,5 @@ CREATE TABLE IF NOT EXISTS adjustments (id TEXT PRIMARY KEY, date TEXT, upc TEXT
 CREATE TABLE IF NOT EXISTS pick_log (id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER, date TEXT, user TEXT, num TEXT, upc TEXT, action TEXT, qty INTEGER);
 CREATE INDEX IF NOT EXISTS ix_pl_date ON pick_log(date);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_sv_vid ON shopify_variants(vid);
+
+CREATE TABLE IF NOT EXISTS catalog (vid TEXT PRIMARY KEY, price REAL, ptype TEXT, tags TEXT, handle TEXT) WITHOUT ROWID;
