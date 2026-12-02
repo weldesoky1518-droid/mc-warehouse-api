@@ -1,4 +1,4 @@
-import { trim, num, normBarcode, parseSku, skuUpc, natCmp, err, all, one, run, batch, prep, cfg, audit, kvGet, kvSet, chunk, dstr } from './util.js';
+import { upcCandidates, trim, num, normBarcode, parseSku, skuUpc, natCmp, err, all, one, run, batch, prep, cfg, audit, kvGet, kvSet, chunk, dstr } from './util.js';
 import { cancelTokens } from './picking.js';
 import { accuracyKpi } from './ops.js';
 import { importCourier } from './courier.js';
@@ -105,7 +105,8 @@ export async function home(env) {
 /* ================= استعلام ================= */
 export async function lookup(env, a) {
   const q = trim(a.q); if (!q) throw err('BAD_INPUT', 'اكتب باركود أو كود أو اسم');
-  const bc = normBarcode(q); let hits = await all(env, 'SELECT * FROM products WHERE upc=? AND in_erp=1', bc), exact = hits.length > 0;
+  let bc = normBarcode(q); let hits = await all(env, 'SELECT * FROM products WHERE upc=? AND in_erp=1', bc), exact = hits.length > 0;
+  if (!exact && /^[0-9A-Za-z\s\u200e\u200f]{6,16}$/.test(q)) for (const c of upcCandidates(q).slice(1)) { const h2 = await all(env, 'SELECT * FROM products WHERE upc=? AND in_erp=1', c); if (h2.length) { hits = h2; exact = true; bc = c; break; } }
   if (!hits.length) {
     const toks = q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
     hits = await all(env, `SELECT * FROM products WHERE in_erp=1 AND ${toks.map(() => `LOWER(sku||' '||title||' '||upc) LIKE ?`).join(' AND ')} ORDER BY sku LIMIT 60`, ...toks.map(t => '%' + t + '%'));

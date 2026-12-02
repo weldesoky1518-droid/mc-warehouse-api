@@ -84,18 +84,30 @@ export async function syncVariants(env, opts) {
 const ORDER_Q = size => 'query($c:String,$q:String){ orders(first:' + size + ', after:$c, query:$q, sortKey:UPDATED_AT){ pageInfo{hasNextPage endCursor} nodes{ id name createdAt tags cancelledAt displayFinancialStatus paymentGatewayNames currentSubtotalPriceSet{shopMoney{amount}} totalShippingPriceSet{shopMoney{amount}} fulfillments(first:5){ trackingInfo{ number } } lineItems(first:30){ nodes{ sku title variantTitle quantity unfulfilledQuantity variant{ barcode } product{ productType } } } } } }';
 const SIZES = [25, 10, 5, 2];
 export async function upsertOrders(env, nodes) {
-  const st = [];
+  // كتابة الفروق بس: الأوردر واللاينز ما بيتكتبوش لو ما اتغيروش (حد الكتابة اليومي في D1)
+  const st = [], nums = nodes.map(o => String(o.name || '').replace('#', '')), oldO = new Map(), oldL = new Map();
+  for (const c of chunk(nums, 80)) {
+    const ph = c.map(() => '?').join(',');
+    (await all(env, `SELECT num,oid,created,cdate,cancelled,tags,subtotal,shipping,financial,gateways,cod,tracking FROM orders WHERE num IN (${ph})`, ...c)).forEach(r => oldO.set(r.num, r));
+    (await all(env, `SELECT num,sku,upc,qty,unful,title,variant,ptype FROM order_lines WHERE num IN (${ph})`, ...c)).forEach(r => { if (!oldL.has(r.num)) oldL.set(r.num, []); oldL.get(r.num).push(r); });
+  }
+  const sigO = r => [r.oid, r.created, r.cdate, r.cancelled, r.tags, r.subtotal, r.shipping, r.financial, r.gateways, r.cod, r.tracking].map(x => String(x === null || x === undefined ? '' : x)).join('\u0001');
+  const sigL = l => [l.sku, l.upc, l.qty, l.unful, l.title, l.variant, l.ptype].map(x => String(x === null || x === undefined ? '' : x)).join('\u0001');
   for (const o of nodes) {
     const num_ = String(o.name || '').replace('#', ''), gw = (o.paymentGatewayNames || []).join(', ');
     const cod = /cash on delivery|\bcod\b|الدفع عند|عند الاستلام/i.test(gw) ? 1 : 0;
-    st.push(prep(env, `INSERT INTO orders(num,oid,created,cdate,cancelled,tags,subtotal,shipping,financial,gateways,cod,tracking) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+    const row = { num: num_, oid: String(o.id || '').replace(/\D/g, ''), created: o.createdAt ? Date.parse(o.createdAt) : 0, cdate: o.createdAt ? new Date(o.createdAt).toLocaleDateString('en-CA', { timeZone: env.TZ || 'Africa/Cairo' }) : '', cancelled: o.cancelledAt ? 1 : 0,
+      tags: (o.tags || []).join('|'), subtotal: num(o.currentSubtotalPriceSet && o.currentSubtotalPriceSet.shopMoney.amount), shipping: num(o.totalShippingPriceSet && o.totalShippingPriceSet.shopMoney.amount), financial: o.displayFinancialStatus || '', gateways: gw, cod,
+      tracking: (o.fulfillments || []).flatMap(f => (f.trackingInfo || []).map(t => trim(t.number))).filter(Boolean).join(',') };
+    const oo = oldO.get(num_);
+    if (!oo || sigO(oo) !== sigO(row)) st.push(prep(env, `INSERT INTO orders(num,oid,created,cdate,cancelled,tags,subtotal,shipping,financial,gateways,cod,tracking) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(num) DO UPDATE SET oid=excluded.oid, created=excluded.created, cdate=excluded.cdate, cancelled=excluded.cancelled, tags=excluded.tags, subtotal=excluded.subtotal, shipping=excluded.shipping, financial=excluded.financial, gateways=excluded.gateways, cod=excluded.cod, tracking=excluded.tracking`,
-      num_, String(o.id || '').replace(/\D/g, ''), o.createdAt ? Date.parse(o.createdAt) : 0, o.createdAt ? new Date(o.createdAt).toLocaleDateString('en-CA', { timeZone: env.TZ || 'Africa/Cairo' }) : '', o.cancelledAt ? 1 : 0,
-      (o.tags || []).join('|'), num(o.currentSubtotalPriceSet && o.currentSubtotalPriceSet.shopMoney.amount), num(o.totalShippingPriceSet && o.totalShippingPriceSet.shopMoney.amount), o.displayFinancialStatus || '', gw, cod,
-      (o.fulfillments || []).flatMap(f => (f.trackingInfo || []).map(t => trim(t.number))).filter(Boolean).join(',')));
-    st.push(prep(env, 'DELETE FROM order_lines WHERE num=?', num_));
-    for (const li of o.lineItems.nodes) st.push(prep(env, 'INSERT INTO order_lines(num,sku,upc,qty,unful,title,variant,ptype) VALUES(?,?,?,?,?,?,?,?)',
-      num_, trim(li.sku), li.variant ? normBarcode(li.variant.barcode) : '', num(li.quantity), num(li.unfulfilledQuantity), li.title || '', li.variantTitle || '', (li.product && li.product.productType) || ''));
+      row.num, row.oid, row.created, row.cdate, row.cancelled, row.tags, row.subtotal, row.shipping, row.financial, row.gateways, row.cod, row.tracking));
+    const lines = o.lineItems.nodes.map(li => ({ sku: trim(li.sku), upc: li.variant ? normBarcode(li.variant.barcode) : '', qty: num(li.quantity), unful: num(li.unfulfilledQuantity), title: li.title || '', variant: li.variantTitle || '', ptype: (li.product && li.product.productType) || '' }));
+    if (lines.map(sigL).sort().join('\u0002') !== (oldL.get(num_) || []).map(sigL).sort().join('\u0002')) {
+      st.push(prep(env, 'DELETE FROM order_lines WHERE num=?', num_));
+      for (const l of lines) st.push(prep(env, 'INSERT INTO order_lines(num,sku,upc,qty,unful,title,variant,ptype) VALUES(?,?,?,?,?,?,?,?)', num_, l.sku, l.upc, l.qty, l.unful, l.title, l.variant, l.ptype));
+    }
   }
   await batch(env, st);
 }

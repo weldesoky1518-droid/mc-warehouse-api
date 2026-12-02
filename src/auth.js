@@ -61,6 +61,7 @@ export async function login(env, a) {
   return { token: t.token, exp: t.exp, user: await publicUser(env, u) };
 }
 export async function saveUser(env, a) {
+  a = { ...a, pin: a.pin !== undefined && a.pin !== '' ? a.pin : a.newPin }; // التطبيق بيبعت newPin
   const un = normUser(a.username); if (!/^[a-z0-9_\-]{2,24}$/.test(un)) throw err('BAD_INPUT', 'اسم المستخدم إنجليزي صغير وأرقام (2-24)');
   const old = await one(env, 'SELECT * FROM users WHERE username=?', un);
   if (!old && !validPin(a.pin)) throw err('BAD_INPUT', 'الـ PIN من 4 لـ 8 أرقام');

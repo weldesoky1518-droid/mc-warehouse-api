@@ -170,7 +170,7 @@ export default {
         const everyH = Number(await cfg(env, 'Sync.EveryHours', '3')) || 3, lastInv = Number(await kvGet(env, 'last_inv_sync') || 0), invRunning = await kvGet(env, 'job_inv');
         if (invRunning || Date.now() - lastInv > everyH * 3600000) { const r = await syncVariants(env); if (!r.partial) await linkShopify(env); }
         const ordRunning = await kvGet(env, 'job_ord'), last = Number(await kvGet(env, 'last_ord_sync') || 0);
-        if (ordRunning || (await kvGet(env, 'ord_dirty')) || Date.now() - last > 5 * 60000) {
+        if (ordRunning || (await kvGet(env, 'ord_dirty')) || Date.now() - last > (Number(await cfg(env, 'Sync.OrdersMinutes', '5')) || 5) * 60000) {
           await run(env, 'DELETE FROM kv WHERE k=?', 'ord_dirty');
           const s = await syncOrders(env, 'inc'); if (!s.partial) { await rebuildPicking(env); await kvSet(env, 'home_cache', ''); try { await shortAlert(env); } catch (e) {} }
         }

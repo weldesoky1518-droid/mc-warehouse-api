@@ -17,7 +17,7 @@ export function allocate(rows, created, basis) {
   rows.forEach(r => { r.ready = bad[r.num] ? 0 : 1; });
   return { shortOrders: Object.keys(bad).length };
 }
-export async function rebuildPicking(env) {
+export async function rebuildPicking(env, a_force) {
   const tokens = await cancelTokens(env), daysBack = Number(await cfg(env, 'Picking.DaysBack', '30')) || 0, since = daysBack ? Date.now() - daysBack * 86400000 : 0;
   const stockOn = (await cfg(env, 'Picking.StockCheck', 'Yes')).toLowerCase() === 'yes';
   const prods = await all(env, 'SELECT upc,sku,location,location2,erp_qty,in_erp FROM products');
@@ -60,12 +60,15 @@ export async function rebuildPicking(env) {
   }
   for (const k of old.keys()) { st.push(prep(env, 'DELETE FROM picking WHERE k=?', k)); changed++; }
   await batch(env, st);
-  await run(env, 'DELETE FROM barcode_gaps');
-  await batch(env, gaps.map(g => prep(env, 'INSERT INTO barcode_gaps(num,sku,variant,bc,su,issue,used) VALUES(?,?,?,?,?,?,?)', ...g)));
+  const gsig = a => a.map(x => x.join('\u0001')).sort().join('\u0002'), oldG = (await all(env, 'SELECT num,sku,variant,bc,su,issue,used FROM barcode_gaps')).map(r => [r.num, r.sku, r.variant, r.bc, r.su, r.issue, r.used]);
+  if (gsig(oldG) !== gsig(gaps.map(g => g.map(x => x === null || x === undefined ? '' : x)))) { // بس لو الفجوات اتغيرت
+    await run(env, 'DELETE FROM barcode_gaps');
+    await batch(env, gaps.map(g => prep(env, 'INSERT INTO barcode_gaps(num,sku,variant,bc,su,issue,used) VALUES(?,?,?,?,?,?,?)', ...g)));
+  }
   const ords = new Set(rows.map(r => r.num)), pieces = rows.reduce((s, r) => s + r.qty, 0);
   await kvSet(env, 'last_picking', String(Date.now()));
   const msg = `التحضير: ${ords.size} أوردر | ${pieces} قطعة` + (alloc.shortOrders ? ` | أوردرات فيها نقص: ${alloc.shortOrders}` : '') + (cancelled ? ` | اتستبعد كانسل: ${cancelled}` : '') + (gaps.length ? ` | مشاكل باركود: ${gaps.length}` : '');
-  await audit(env, '', 'rebuildPicking', msg);
+  if (changed > 0 || a_force) await audit(env, '', 'rebuildPicking', msg);
   return { orders: ords.size, lines: rows.length, pieces, shortOrders: alloc.shortOrders, cancelled, gaps: gaps.length, changed, message: msg };
 }
 

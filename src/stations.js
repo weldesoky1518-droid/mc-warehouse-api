@@ -1,4 +1,4 @@
-import { trim, num, normBarcode, natCmp, err, all, one, run, batch, prep, cfg, audit, dstr, chunk, kvSet } from './util.js';
+import { upcCandidates, trim, num, normBarcode, natCmp, err, all, one, run, batch, prep, cfg, audit, dstr, chunk, kvSet } from './util.js';
 import { matchReturns } from './courier.js';
 
 export const LOC_NONE = '⚠ بدون مكان', LOC_UNKNOWN = '⚠ باركود غير معروف';
@@ -36,6 +36,15 @@ async function recvState(env, code) {
 const approved = async (env, code) => !!(await one(env, 'SELECT code FROM receiving_sessions WHERE code=?', code));
 
 /** استيراد إذن الاستلام: أعمدة كود الإذن / Local UPC / Orig Qty / Desc1 / Desc2 / Size — الأكواد الموجودة بتتبدّل */
+/** بيحوّل باركود الكاميرا للباركود المخزّن فعلًا في المنتجات (يعالج صفر زيادة ورقم التحقق) */
+export async function resolveUpcs(env, raws) {
+  const all_ = new Map(), set = new Set();
+  raws.forEach(r => all_.set(String(r), upcCandidates(r)));
+  const flat = [...new Set([...all_.values()].flat())];
+  for (const c of chunk(flat, 90)) (await all(env, `SELECT upc FROM products WHERE upc IN (${c.map(() => '?').join(',')})`, ...c)).forEach(p => set.add(p.upc));
+  const out = new Map(); all_.forEach((cands, raw) => out.set(raw, cands.find(x => set.has(x)) || normBarcode(raw)));
+  return out;
+}
 export async function importReceiving(env, vals) {
   let hr = -1; for (let i = 0; i < Math.min(20, vals.length) && hr < 0; i++) if ((vals[i] || []).some(c => /كود\s*الإذن|كود\s*الاذن/.test(trim(c)))) hr = i;
   if (hr < 0) throw err('BAD_INPUT', 'مش لاقي عمود "كود الإذن" في الملف.');
@@ -75,7 +84,7 @@ export async function receivingScan(env, a, c) {
   const code = trim(a.code); if (!code) throw err('BAD_INPUT', 'اختار كود الإذن الأول');
   if (await approved(env, code)) throw err('APPROVED', 'الإذن ' + code + ' اتعتمد خلاص، مينفعش سكان عليه.');
   const m = await recvState(env, code); if (!Object.keys(m.exp).length) throw err('NO_CODE', 'الكود ' + code + ' مش موجود في بيانات الاستلام (ارفع ملف الاستلام الأول)');
-  const scans = (a.scans || []).slice(0, 200), seen = await unseen(env, scans), pm = await prodMap(env, scans.map(s => normBarcode(s.upc))), stm = [], results = [], t = Date.now();
+  const scans = (a.scans || []).slice(0, 200), rm = await resolveUpcs(env, scans.map(s => s.upc)); scans.forEach(s => { s.upc = rm.get(String(s.upc)) || s.upc; }); const seen = await unseen(env, scans), pm = await prodMap(env, scans.map(s => normBarcode(s.upc))), stm = [], results = [], t = Date.now();
   for (const s of scans) {
     const b = normBarcode(s.upc);
     if (!okBarcode(b)) { results.push({ id: s.id, upc: s.upc, status: 'INVALID' }); continue; }
@@ -120,7 +129,7 @@ export async function receivingApprove(env, a, c) {
 
 /* ======================= المرتجعات والتوزيع ======================= */
 export async function returnsScan(env, a, c) {
-  const scans = (a.scans || []).slice(0, 200), seen = await unseen(env, scans), pm = await prodMap(env, scans.map(s => normBarcode(s.upc))), stm = [], res = [], t = Date.now();
+  const scans = (a.scans || []).slice(0, 200), rm = await resolveUpcs(env, scans.map(s => s.upc)); scans.forEach(s => { s.upc = rm.get(String(s.upc)) || s.upc; }); const seen = await unseen(env, scans), pm = await prodMap(env, scans.map(s => normBarcode(s.upc))), stm = [], res = [], t = Date.now();
   for (const s of scans) {
     const b = normBarcode(s.upc);
     if (!okBarcode(b)) { res.push({ id: s.id, upc: s.upc, status: 'INVALID' }); continue; }

@@ -50,6 +50,7 @@ export async function batch(env, stmts) { for (const c of chunk(stmts, 90)) if (
 export const prep = (env, sql, ...p) => env.DB.prepare(sql).bind(...p);
 
 export const DEFAULT_CONFIG = [
+  ['Sync.OrdersMinutes', '5', 'كل كام دقيقة نسحب الأوردرات الجديدة (زوّدها لو الكتابات كتير)'],
   ['Backup.Enabled', 'Yes', 'نسخة احتياطية يومية على Google Sheet (لازم BACKUP_URL و BACKUP_TOKEN)'],
   ['Backup.Hour', '4', 'ساعة النسخ الاحتياطي (توقيت القاهرة)'],
   ['Backup.Days', '60', 'عدد أيام الأوردرات في النسخة'],
@@ -92,8 +93,21 @@ export const cfg = async (env, k, d) => { const c = await cfgAll(env); return c[
 export function bustCfg(env) { _cfgCache.delete(env); }
 export async function audit(env, user, action, detail) { try { await run(env, 'INSERT INTO audit(t,user,action,detail) VALUES(?,?,?,?)', Date.now(), user || '', action, String(detail || '').slice(0, 500)); } catch (e) {} }
 export async function kvGet(env, k) { const r = await one(env, 'SELECT v FROM kv WHERE k=?', k); return r ? r.v : null; }
-export async function kvSet(env, k, v) { await run(env, 'INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v', k, v === null ? null : String(v)); }
+export async function kvSet(env, k, v) { await run(env, 'INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE v IS NOT excluded.v', k, v === null ? null : String(v)); }
 export async function kvDel(env, k) { await run(env, 'DELETE FROM kv WHERE k=?', k); }
 
 /** خطأ حد الكتابة اليومي في D1 */
 export const isLimitErr = e => /free tier daily|row write limit|exceeded D1|exceeded.*limit/i.test(String((e && e.message) || e || ''));
+
+/** احتمالات باركود الكاميرا: صفر زيادة (UPC-A متقري EAN-13)، شيل/زود رقم التحقق، أو مسافات/رموز مخفية */
+export function upcCandidates(raw) {
+  const s = String(raw === null || raw === undefined ? '' : raw).replace(/[^0-9A-Za-z]/g, ''), out = [], add = x => { if (x && !out.includes(x)) out.push(x); };
+  add(s);
+  if (/^\d+$/.test(s)) {
+    const chk = d => { let t = 0; for (let i = 0; i < d.length; i++) t += Number(d[d.length - 1 - i]) * (i % 2 === 0 ? 3 : 1); return String((10 - (t % 10)) % 10); };
+    const z = s.replace(/^0+/, ''); add(z); for (const n of [8, 12, 13, 14]) if (z.length && z.length <= n) add(z.padStart(n, '0'));
+    if (s.length > 6) { const d = s.slice(0, -1); add(d); const dz = d.replace(/^0+/, ''); add(dz); for (const n of [11, 12, 13]) if (dz.length && dz.length <= n) add(dz.padStart(n, '0')); }
+    if (s.length >= 6 && s.length <= 13) { add(s + chk(s)); add(z + chk(z)); }
+  }
+  return out;
+}
