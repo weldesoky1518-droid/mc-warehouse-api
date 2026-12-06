@@ -41,3 +41,5 @@ CREATE INDEX IF NOT EXISTS ix_pl_date ON pick_log(date);
 CREATE UNIQUE INDEX IF NOT EXISTS ux_sv_vid ON shopify_variants(vid);
 
 CREATE TABLE IF NOT EXISTS catalog (vid TEXT PRIMARY KEY, price REAL, ptype TEXT, tags TEXT, handle TEXT) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS putaway_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, season TEXT DEFAULT '', category TEXT DEFAULT '', zone TEXT, note TEXT DEFAULT '');
