@@ -49,22 +49,22 @@ export async function syncVariants(env, opts) {
   opts = opts || {};
   const pages = Number(await cfg(env, 'Sync.PagesPerRun', '10')) || 10, state = JSON.parse((await kvGet(env, 'job_inv')) || 'null');
   let st = state && Date.now() - state.t < 6 * 3600000 ? state : null, gen = st ? st.gen : Date.now();
-  let cursor = st ? st.cursor : null, count = st ? st.count : 0, page = st ? (st.page || 0) : 0, more = true, n = 0;
+  let oldV = null, oldC = null, cursor = st ? st.cursor : null, count = st ? st.count : 0, page = st ? (st.page || 0) : 0, more = true, n = 0;
   const q = 'query($c:String){ productVariants(first:250, after:$c){ pageInfo{hasNextPage endCursor} nodes{ id sku barcode title inventoryQuantity price product{title productType tags handle} } } }';
   while (more && n < pages) {
     const d = (await gql(env, q, { c: cursor })).productVariants, ids = [];
     // كتابة الصفوف اللي اتغيّرت بس: لو الصنف زي ما هو الجملة مش بتكتب حاجة (بتوفّر حد الكتابة اليومي في D1)
+    // المقارنة في الذاكرة: بنقرا القديم مرة واحدة (قراءة رخيصة) وبنكتب الصنف المتغيّر بس. لو مفيش تغيير = صفر كتابات
+    if (!oldV) { oldV = new Map(); (await all(env, 'SELECT vid,upc,sku,title,available FROM shopify_variants WHERE vid IS NOT NULL')).forEach(r => oldV.set(r.vid, [r.upc, r.sku, r.title, r.available].map(x => String(x ?? '')).join('\u0001'))); oldC = new Map(); (await all(env, 'SELECT vid,price,ptype,tags,handle FROM catalog')).forEach(r => oldC.set(r.vid, [r.price, r.ptype, r.tags, r.handle].map(x => String(x ?? '')).join('\u0001'))); }
     await batch(env, d.nodes.flatMap(v => {
       const vid = trim(v.id) || (trim(v.sku) + '|' + normBarcode(v.barcode)); ids.push(vid);
       const upc = normBarcode(v.barcode), sku = trim(v.sku), title = (v.product ? v.product.title : '') + (v.title && v.title !== 'Default Title' ? ' - ' + v.title : ''), av = num(v.inventoryQuantity);
-      return [prep(env, `INSERT INTO shopify_variants(vid,upc,sku,title,available,gen) VALUES(?,?,?,?,?,0)
-        ON CONFLICT(vid) DO UPDATE SET upc=excluded.upc, sku=excluded.sku, title=excluded.title, available=excluded.available
-        WHERE upc IS NOT excluded.upc OR sku IS NOT excluded.sku OR title IS NOT excluded.title OR available IS NOT excluded.available`, vid, upc, sku, title, av),
-      // كتالوج العملاء (سعر ونوع وتاجز ولينك): بنفس قاعدة الكتابة بالفرق فقط
-      prep(env, `INSERT INTO catalog(vid,price,ptype,tags,handle) VALUES(?,?,?,?,?)
-        ON CONFLICT(vid) DO UPDATE SET price=excluded.price, ptype=excluded.ptype, tags=excluded.tags, handle=excluded.handle
-        WHERE price IS NOT excluded.price OR ptype IS NOT excluded.ptype OR tags IS NOT excluded.tags OR handle IS NOT excluded.handle`,
-        vid, num(v.price), trim(v.product && v.product.productType), ((v.product && v.product.tags) || []).slice(0, 12).join('|'), trim(v.product && v.product.handle))];
+      const out = [], pr = num(v.price), pt = trim(v.product && v.product.productType), tg = ((v.product && v.product.tags) || []).slice(0, 12).join('|'), hd = trim(v.product && v.product.handle);
+      if (oldV.get(vid) !== [upc, sku, title, av].map(x => String(x ?? '')).join('\u0001')) out.push(prep(env, `INSERT INTO shopify_variants(vid,upc,sku,title,available,gen) VALUES(?,?,?,?,?,0)
+        ON CONFLICT(vid) DO UPDATE SET upc=excluded.upc, sku=excluded.sku, title=excluded.title, available=excluded.available`, vid, upc, sku, title, av));
+      if (oldC.get(vid) !== [pr, pt, tg, hd].map(x => String(x ?? '')).join('\u0001')) out.push(prep(env, `INSERT INTO catalog(vid,price,ptype,tags,handle) VALUES(?,?,?,?,?)
+        ON CONFLICT(vid) DO UPDATE SET price=excluded.price, ptype=excluded.ptype, tags=excluded.tags, handle=excluded.handle`, vid, pr, pt, tg, hd));
+      return out;
     }));
     await kvSet(env, 'seen:' + gen + ':' + page, JSON.stringify(ids));
     count += d.nodes.length; n++; page++; cursor = d.pageInfo.hasNextPage ? d.pageInfo.endCursor : null; more = !!cursor;

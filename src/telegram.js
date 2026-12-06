@@ -3,6 +3,7 @@ import { home, reorderRows } from './data.js';
 import { agent } from './ai.js';
 import { lostMoney } from './money.js';
 import { userPerms } from './auth.js';
+import { channelReply } from './channels.js';
 const HELP = 'الأوامر:\n/today ملخص النهارده\n/orders حالة الأوردرات\n/low الأصناف اللي هتخلص\n/plan أعمل إيه دلوقتي؟\n/money الفلوس الضايعة\n/id رقم الشات\nأو اكتب أي سؤال عادي.';
 export async function tgSend(env, chat, text) {
   if (!env.TG_TOKEN) return false;
@@ -27,7 +28,14 @@ export async function tgWebhook(env, upd) {
     if (await kvGet(env, 'tgu_' + upd.update_id)) return; await kvSet(env, 'tgu_' + upd.update_id, '1');
     const msg = upd.message || upd.edited_message; if (!msg || !msg.chat) return; const chat = msg.chat.id, text = trim(msg.text || '');
     if (/^\/(id|start)\b/i.test(text) && !(await allowed(env, chat))) { await tgSend(env, chat, 'رقم الشات بتاعك: ' + chat + '\nادّيه لمدير المخزن عشان يضيفك.'); return; }
-    if (!(await allowed(env, chat))) return;
+    const isAdmin = await allowed(env, chat), isC = /^\/c(@\w+)?(\s|$)/i.test(text);
+    // المدير يجرّب المساعد بـ /c سؤالك. والعملاء (لو Chat.TelegramPublic = Yes) بيكلموه عادي.
+    if (isC || (!isAdmin && (await cfg(env, 'Chat.TelegramPublic', 'No')).toLowerCase() === 'yes')) {
+      const q = trim(text.replace(/^\/c(@\w+)?/i, '')) || (isC ? '' : text);
+      if (!q || /^\/(start|help)\b/i.test(text)) { await tgSend(env, chat, isC ? 'اكتب سؤالك بعد /c، مثال:\n/c عايز تيشيرت بولو قطن أسود مقاس L' : 'أهلًا! اسألني عن المنتجات أو عن أوردرك (اكتب رقم الأوردر).'); return; }
+      const r = await channelReply(env, isAdmin ? 'tg-admin' : 'telegram', String(chat), q); await tgSend(env, chat, r.answer); return;
+    }
+    if (!isAdmin) return;
     if (!/^\/(help|start|today|orders|low|id|money)\b/i.test(text)) await tgSend(env, chat, '⏳ ثواني، بجهز الرد...');
     await tgSend(env, chat, await answer(env, text, chat));
   } catch (e) {

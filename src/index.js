@@ -6,6 +6,8 @@ import { importChunk, home, lookup, lookupAll, compare, barcodeGaps, reorderList
 import { apiAsk, agent } from './ai.js';
 import { applyProposal, clearPriority } from './plan.js';
 import { tgWebhook, tgSetup } from './telegram.js';
+import { waVerify, waWebhook } from './channels.js';
+import { putRulesList, putRuleSave, putRuleDelete, putawaySuggest, putawayAssign } from './putaway.js';
 import { receivingCodes, receivingOpen, receivingScan, receivingUndo, receivingApprove, returnsScan, returnsUndo, putawayList, putawayDone, exceptionsList, exceptionUpdate, adjustAdd, adjustPending, adjustDecide, performance } from './stations.js';
 import { courierSummaryApi, courierListApi } from './courier.js';
 import { chatApi } from './customer.js';
@@ -62,6 +64,11 @@ export const ROUTES = {
   receivingApprove: { perm: 'receiving_approve', fn: (env, a, c) => receivingApprove(env, a, c) },
   returnsScan: { perm: 'returns', fn: (env, a, c) => returnsScan(env, a, c) },
   returnsUndo: { perm: 'returns', fn: (env, a, c) => returnsUndo(env, a, c) },
+  putRulesList: { perm: 'config', fn: env => putRulesList(env) },
+  putRuleSave: { perm: 'config', fn: (env, a, c) => putRuleSave(env, a, c) },
+  putRuleDelete: { perm: 'config', fn: (env, a, c) => putRuleDelete(env, a, c) },
+  putawaySuggest: { perm: 'putaway', fn: (env, a) => putawaySuggest(env, a) },
+  putawayAssign: { perm: 'putaway', fn: (env, a, c) => putawayAssign(env, a, c) },
   putawayList: { perm: 'putaway', fn: env => putawayList(env) },
   putawayDone: { perm: 'putaway', fn: (env, a, c) => putawayDone(env, a, c) },
   exceptionsList: { perm: 'exceptions', fn: (env, a) => exceptionsList(env, a) },
@@ -89,6 +96,7 @@ const SETUP_HTML = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-
 <script>async function go(path,b){o.textContent='...';try{const r=await fetch(path,{method:'POST',body:JSON.stringify(b)});o.textContent=JSON.stringify(await r.json(),null,1)}catch(e){o.textContent=e.message}}</script></html>`;
 let inited = null;
 const MIGRATIONS = [
+  'CREATE TABLE IF NOT EXISTS putaway_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, season TEXT DEFAULT \'\', category TEXT DEFAULT \'\', zone TEXT, note TEXT DEFAULT \'\')',
   'CREATE TABLE IF NOT EXISTS catalog (vid TEXT PRIMARY KEY, price REAL, ptype TEXT, tags TEXT, handle TEXT) WITHOUT ROWID',
   'ALTER TABLE orders ADD COLUMN tracking TEXT DEFAULT \'\'',
   'CREATE TABLE IF NOT EXISTS count_results (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT, t INTEGER, user TEXT, location TEXT, upc TEXT, title TEXT, expected INTEGER, counted INTEGER, diff INTEGER, status TEXT)',
@@ -145,8 +153,10 @@ export default {
     try {
       await ensureInit(env);
       if (request.method === 'GET' && url.pathname === '/setup') return new Response(SETUP_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+      if (request.method === 'GET' && url.pathname === '/wa-webhook') return waVerify(env, url);
       if (request.method === 'GET') return J({ ok: true, app: 'MC Warehouse API (Cloudflare)', version: 8, time: new Date().toISOString() });
-      let body; try { body = JSON.parse(await request.text() || '{}'); } catch (e) { return J({ ok: false, code: 'BAD_JSON', error: 'طلب غير صالح' }, 400); }
+      const raw = await request.text(); let body; try { body = JSON.parse(raw || '{}'); } catch (e) { return J({ ok: false, code: 'BAD_JSON', error: 'طلب غير صالح' }, 400); }
+      if (url.pathname === '/wa-webhook') { ctx.waitUntil(waWebhook(env, raw, request.headers.get('X-Hub-Signature-256'))); return new Response('ok'); }
       if (url.pathname === '/setup') return J({ ok: true, data: await setup(env, body) });
       if (url.pathname.startsWith('/tg/')) { if (url.pathname.slice(4) !== env.TG_HOOK) return new Response('ok'); const p = tgWebhook(env, body); ctx.waitUntil(p); return new Response('ok'); }
       if (url.pathname === '/tg-setup') { return J({ ok: true, data: await tgSetup(env, body, url.origin) }); }

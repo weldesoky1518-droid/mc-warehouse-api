@@ -50,6 +50,8 @@ export async function batch(env, stmts) { for (const c of chunk(stmts, 90)) if (
 export const prep = (env, sql, ...p) => env.DB.prepare(sql).bind(...p);
 
 export const DEFAULT_CONFIG = [
+  ['Chat.TelegramPublic', 'No', 'العملاء يكلموا البوت على تليجرام (Yes/No). المدير يجرّب بـ /c دايمًا'],
+  ['Chat.WhatsApp', 'Yes', 'واتساب الرسمي شغال لو أسرار WA_TOKEN و WA_PHONE_ID و WA_VERIFY_TOKEN موجودة'],
   ['Sync.OrdersMinutes', '5', 'كل كام دقيقة نسحب الأوردرات الجديدة (زوّدها لو الكتابات كتير)'],
   ['Backup.Enabled', 'Yes', 'نسخة احتياطية يومية على Google Sheet (لازم BACKUP_URL و BACKUP_TOKEN)'],
   ['Backup.Hour', '4', 'ساعة النسخ الاحتياطي (توقيت القاهرة)'],
@@ -70,7 +72,7 @@ export const DEFAULT_CONFIG = [
   ['Reorder.CoverDays', '7', 'الصنف اللي يكفي أقل من كام يوم يظهر في الطلب'],
   ['Reorder.Window', '30', 'فترة حساب المبيعات (أيام)'],
   ['Sync.PagesPerRun', '10', 'عدد صفحات Shopify في التشغيلة الواحدة'],
-  ['Sync.EveryHours', '3', 'تحديث Shopify تلقائي كل كام ساعة'],
+  ['Sync.EveryHours', '6', 'تحديث Shopify تلقائي كل كام ساعة'],
   ['Auth.SessionHours', '24', 'مدة الجلسة (ساعات)'],
   ['Telegram.AllowedChats', '', 'أرقام شاتات تليجرام المسموح لها (مفصولة بفاصلة)'],
   ['AI.Enabled', 'Yes', 'تفعيل الذكاء الاصطناعي'],

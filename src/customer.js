@@ -80,9 +80,13 @@ const limiter = new Map();
 function rate(ip, max) { const k = ip + ':' + Math.floor(Date.now() / 3600000), n = (limiter.get(k) || 0) + 1; limiter.set(k, n); if (limiter.size > 5000) limiter.clear(); return n <= max; }
 
 export async function chatApi(env, a, request) {
+  const ip = (request && request.headers && (request.headers.get('CF-Connecting-IP') || '')) || 'x';
+  return chatCore(env, a, ip);
+}
+/** النواة المشتركة بين الموقع وتليجرام وواتساب. key = معرّف المرسل (للحد فقط، مش بيتخزن) */
+export async function chatCore(env, a, ip) {
   if ((await cfg(env, 'Chat.Enabled', 'Yes')).toLowerCase() !== 'yes') throw err('CHAT_OFF', 'الشات متوقف حاليًا.');
   const q = trim(a.q).slice(0, 400); if (!q) throw err('BAD_INPUT', 'اكتب سؤالك');
-  const ip = (request && request.headers && (request.headers.get('CF-Connecting-IP') || '')) || 'x';
   if (!rate(ip, Number(await cfg(env, 'Chat.PerIpHour', '30')) || 30)) return { answer: 'عدد الرسائل كتير شوية، جرّب بعد شوية أو كلّمنا على واتساب.', handoff: true };
   const lim = Number(await cfg(env, 'Chat.DailyLimit', '500')) || 500, day = 'chat:' + dstr(Date.now(), env.TZ);
   const used = (await one(env, 'SELECT n FROM ai_usage WHERE day=?', day) || { n: 0 }).n;
