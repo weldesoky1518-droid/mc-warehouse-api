@@ -4,7 +4,7 @@ CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
 CREATE TABLE IF NOT EXISTS users (username TEXT PRIMARY KEY, name TEXT, role TEXT, extra TEXT DEFAULT '', active INTEGER DEFAULT 1, pin_hash TEXT, salt TEXT, failed INTEGER DEFAULT 0, locked_until INTEGER DEFAULT 0, last_login INTEGER DEFAULT 0, lang TEXT DEFAULT 'ar', pw_v INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS roles (role TEXT PRIMARY KEY, perms TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS audit (id INTEGER PRIMARY KEY AUTOINCREMENT, t INTEGER, user TEXT, action TEXT, detail TEXT);
-CREATE TABLE IF NOT EXISTS products (upc TEXT PRIMARY KEY, sku TEXT, title TEXT, category TEXT, season TEXT, erp_qty INTEGER DEFAULT 0, in_erp INTEGER DEFAULT 1, location TEXT DEFAULT '', location2 TEXT DEFAULT '', shopify INTEGER, updated INTEGER);
+CREATE TABLE IF NOT EXISTS products (upc TEXT PRIMARY KEY, sku TEXT, title TEXT, category TEXT, season TEXT, erp_qty INTEGER DEFAULT 0, in_erp INTEGER DEFAULT 1, location TEXT DEFAULT '', location2 TEXT DEFAULT '', shopify INTEGER, updated INTEGER, gender TEXT DEFAULT '', color TEXT DEFAULT '', size TEXT DEFAULT '', price REAL DEFAULT 0);
 CREATE INDEX IF NOT EXISTS ix_products_sku ON products(sku);
 CREATE TABLE IF NOT EXISTS shopify_variants (id INTEGER PRIMARY KEY AUTOINCREMENT, vid TEXT, upc TEXT, sku TEXT, title TEXT, available INTEGER DEFAULT 0, gen INTEGER DEFAULT 0);
 CREATE INDEX IF NOT EXISTS ix_sv_upc ON shopify_variants(upc);
