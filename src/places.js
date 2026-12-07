@@ -1,6 +1,6 @@
 // أماكن بالكود: قاعدة مكان لكل (قسم) أو (قسم/سيزون) أو (قسم/سيزون/كود منتج) أو (.../لون). الأدق بيكسب.
 // القواعد كام عشرة سطر بس، والصنف بياخد مكانه بالحساب في الذاكرة (من غير كتابة 35 ألف صف في D1).
-import { trim, err, all, one, run, audit, kvSet } from './util.js';
+import { trim, err, all, one, run, audit, kvSet, kvGet } from './util.js';
 import { rebuildPicking } from './picking.js';
 
 const norm = s => trim(s).toUpperCase().replace(/\s+/g, '');
@@ -44,7 +44,8 @@ export async function placeTree(env, a) {
   let rows = [...g.values()].map(r => ({ key: r.key, skus: r.skus, pieces: r.pieces, nop: r.nop, own: pl.rules.get(r.key) || '', places: [...r.places].slice(0, 4), sample: r.sample }));
   if (only) rows = rows.filter(r => r.nop > 0); if (q) rows = rows.filter(r => r.key.includes(q));
   rows.sort((x, y) => x.key.localeCompare(y.key));
-  return { level, total: rows.length, rows: rows.slice(0, 150), rulesCount: pl.rules.size, noPlace, bad, hasMore: rows.length > 150 };
+  let names = {}; try { names = JSON.parse((await kvGet(env, 'dept_names')) || '{}'); } catch (e) { }
+  return { level, names, total: rows.length, rows: rows.slice(0, 150), rulesCount: pl.rules.size, noPlace, bad, hasMore: rows.length > 150 };
 }
 async function afterChange(env) { await kvSet(env, 'home_cache', ''); try { await rebuildPicking(env); } catch (e) { } }
 export async function placeSave(env, a, c) {

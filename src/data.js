@@ -14,10 +14,10 @@ const findHeaderRow = (vals, rxs) => { for (let i = 0; i < Math.min(20, vals.len
 const findCol = (h, rxs) => { for (const rx of rxs) { const i = h.findIndex(x => rx.test(x)); if (i >= 0) return i; } return -1; };
 async function importOnHand(env, vals) {
   const hr = findHeaderRow(vals, RX.bc.concat(RX.sku)); if (hr < 0) throw err('BAD_INPUT', 'الملف فاضي أو مفيهوش عناوين (UPC / الكمية).');
-  const h = vals[hr].map(trim), cB = findCol(h, RX.bc), cS = findCol(h, RX.sku), cD = findCol(h, RX.desc), cQ = findCol(h, RX.qty), cDept = findCol(h, RX.dept), cSeas = findCol(h, RX.season), cCol = findCol(h, RX.color), cSz = findCol(h, RX.size);
+  const h = vals[hr].map(trim), cB = findCol(h, RX.bc), cS1 = h.findIndex(x => /^sku\s*1$/i.test(x)), cS = cS1 >= 0 ? cS1 : findCol(h, RX.sku), cGen = h.findIndex(x => /^gender$/i.test(x)), cPr = h.findIndex(x => /unit\s*price|^price$|سعر/i.test(x)), cD = findCol(h, RX.desc), cQ = findCol(h, RX.qty), cDept = findCol(h, RX.dept), cSeas = findCol(h, RX.season), cCol = findCol(h, RX.color), cSz = findCol(h, RX.size);
   if (cQ < 0) throw err('BAD_INPUT', 'مش لاقي عمود الكمية. العناوين: ' + h.filter(Boolean).join(' | '));
   if (cB < 0) throw err('BAD_INPUT', 'مش لاقي عمود UPC/الباركود. العناوين: ' + h.filter(Boolean).join(' | '));
-  const items = new Map(), st = { rows: 0, grandTotal: 0, blank: 0, negative: 0, dupBarcode: 0 };
+  const depts = {}, items = new Map(), st = { rows: 0, grandTotal: 0, blank: 0, negative: 0, dupBarcode: 0 };
   for (let i = hr + 1; i < vals.length; i++) {
     const r = vals[i] || [];
     if (/grand\s*total/i.test(r.join(' '))) { st.grandTotal++; continue; }
@@ -26,19 +26,21 @@ async function importOnHand(env, vals) {
     const q = num(r[cQ]); if (q < 0) st.negative++;
     if (items.has(bc)) { st.dupBarcode++; items.get(bc).qty += q; continue; }
     const dm = cDept >= 0 ? /^\s*(\d{1,3})\b/.exec(trim(r[cDept])) : null, ttl = cD >= 0 ? trim(r[cD]) : '', cs = [cCol >= 0 ? trim(r[cCol]) : '', cSz >= 0 ? trim(r[cSz]) : ''].filter(Boolean).join(' / ');
-    items.set(bc, { bc, sku, title: (ttl + (cs ? ' ' + cs : '')).trim(), qty: q, cat: dm ? ('000' + dm[1]).slice(-3) : '', season: cSeas >= 0 ? trim(r[cSeas]).toUpperCase() : '' }); st.rows++;
+    const deptTxt = cDept >= 0 ? trim(r[cDept]) : ''; if (dm && /^\s*\d{1,3}\s+\S/.test(deptTxt)) depts[('000' + dm[1]).slice(-3)] = deptTxt.replace(/^\s*\d{1,3}\s+/, '');
+    items.set(bc, { gender: cGen >= 0 ? trim(r[cGen]) : '', color: cCol >= 0 ? trim(r[cCol]) : '', size: cSz >= 0 ? trim(r[cSz]) : '', price: cPr >= 0 ? num(r[cPr]) : 0, bc, sku, title: (ttl + (cs ? ' ' + cs : '')).trim(), qty: q, cat: dm ? ('000' + dm[1]).slice(-3) : '', season: cSeas >= 0 ? trim(r[cSeas]).toUpperCase() : '' }); st.rows++;
   }
-  const old = new Map((await all(env, 'SELECT upc,sku,title,category,season,erp_qty,in_erp FROM products')).map(p => [p.upc, p]));
+  const old = new Map((await all(env, 'SELECT upc,sku,title,category,season,erp_qty,in_erp,gender,color,size,price FROM products')).map(p => [p.upc, p]));
   const stm = []; let added = 0, changed = 0, gone = 0; const now = Date.now();
   for (const it of items.values()) {
     const o = old.get(it.bc);
-    if (!o) { stm.push(prep(env, 'INSERT INTO products(upc,sku,title,category,season,erp_qty,in_erp,updated) VALUES(?,?,?,?,?,?,1,?)', it.bc, it.sku, it.title, it.cat, it.season, it.qty, now)); added++; }
-    else if (o.erp_qty !== it.qty || !o.in_erp || (it.sku && o.sku !== it.sku) || (it.title && o.title !== it.title)) {
-      stm.push(prep(env, 'UPDATE products SET sku=?,title=?,category=?,season=?,erp_qty=?,in_erp=1,updated=? WHERE upc=?', it.sku || o.sku, it.title || o.title, it.cat || o.category, it.season || o.season, it.qty, now, it.bc)); if (o.erp_qty !== it.qty) changed++;
+    if (!o) { stm.push(prep(env, 'INSERT INTO products(upc,sku,title,category,season,erp_qty,in_erp,updated,gender,color,size,price) VALUES(?,?,?,?,?,?,1,?,?,?,?,?)', it.bc, it.sku, it.title, it.cat, it.season, it.qty, now, it.gender, it.color, it.size, it.price)); added++; }
+    else if (o.erp_qty !== it.qty || !o.in_erp || (it.sku && o.sku !== it.sku) || (it.title && o.title !== it.title) || (it.cat && o.category !== it.cat) || (it.season && o.season !== it.season) || (it.gender || '') !== (o.gender || '') || (it.color || '') !== (o.color || '') || (it.size || '') !== (o.size || '') || (it.price || 0) !== (o.price || 0)) {
+      stm.push(prep(env, 'UPDATE products SET sku=?,title=?,category=?,season=?,erp_qty=?,in_erp=1,updated=?,gender=?,color=?,size=?,price=? WHERE upc=?', it.sku || o.sku, it.title || o.title, it.cat || o.category, it.season || o.season, it.qty, now, it.gender, it.color, it.size, it.price, it.bc)); if (o.erp_qty !== it.qty) changed++;
     }
   }
   for (const [u, o] of old) if (!items.has(u) && o.in_erp) { stm.push(prep(env, 'UPDATE products SET in_erp=0, erp_qty=0, updated=? WHERE upc=?', now, u)); gone++; }
   await batch(env, stm);
+  if (Object.keys(depts).length) { const cur = await kvGet(env, 'dept_names'); const js = JSON.stringify(depts); if (cur !== js) await kvSet(env, 'dept_names', js); }
   await linkShopify(env);
   const msg = `On Hand: ${st.rows} صنف | جديد ${added} | اتغيّر ${changed} | اختفى ${gone}\nاستبعدت: إجمالي ${st.grandTotal} | فاضي ${st.blank} | باركود مكرر اتجمّع ${st.dupBarcode} | سالب ${st.negative}`;
   return { ...st, added, changed, gone, message: msg };

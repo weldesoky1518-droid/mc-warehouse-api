@@ -1,3 +1,4 @@
+import { analyticsX } from './analytics2.js';
 import { trim, err, all, one, run, audit, kvGet, kvSet, cfg, nowMs, DEFAULT_CONFIG } from './util.js';
 import { PERMS, login, verifyToken, userPerms, publicUser, seedRoles, saveUser, changePin } from './auth.js';
 import { syncVariants, syncOrders, shopifyStatus, shopifyConfigured } from './shopify.js';
@@ -82,6 +83,7 @@ export const ROUTES = {
   courierSummary: { perm: 'courier', fn: (env, a) => courierSummaryApi(env, a) },
   courierList: { perm: 'courier', fn: (env, a) => courierListApi(env, a) },
   analytics: { perm: 'dashboard', fn: (env, a) => analytics(env, a) },
+  analyticsX: { perm: 'dashboard', fn: (env, a) => analyticsX(env, a) },
   backupNow: { perm: 'config', fn: env => backupNow(env) },
   lostMoney: { perm: 'dashboard', fn: env => lostMoney(env) },
   performance: { perm: 'performance', fn: (env, a) => performance(env, a) },
@@ -99,6 +101,10 @@ const SETUP_HTML = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-
 let inited = null;
 const MIGRATIONS = [
   'ALTER TABLE users ADD COLUMN pw_v INTEGER DEFAULT 0',
+  'ALTER TABLE products ADD COLUMN gender TEXT DEFAULT \'\'',
+  'ALTER TABLE products ADD COLUMN color TEXT DEFAULT \'\'',
+  'ALTER TABLE products ADD COLUMN size TEXT DEFAULT \'\'',
+  'ALTER TABLE products ADD COLUMN price REAL DEFAULT 0',
   'CREATE TABLE IF NOT EXISTS place_rules (prefix TEXT PRIMARY KEY, place TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS catalog (vid TEXT PRIMARY KEY, price REAL, ptype TEXT, tags TEXT, handle TEXT) WITHOUT ROWID',
   'ALTER TABLE orders ADD COLUMN tracking TEXT DEFAULT \'\'',
