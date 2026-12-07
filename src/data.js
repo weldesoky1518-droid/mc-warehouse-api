@@ -1,3 +1,4 @@
+import { loadPlaces } from './places.js';
 import { upcCandidates, trim, num, normBarcode, parseSku, skuUpc, natCmp, err, all, one, run, batch, prep, cfg, audit, kvGet, kvSet, chunk, dstr } from './util.js';
 import { cancelTokens } from './picking.js';
 import { accuracyKpi } from './ops.js';
@@ -113,13 +114,14 @@ export async function lookup(env, a) {
   }
   const out = { query: q, total: hits.length };
   if (!hits.length) { const sf = await shopifyOnly(env, q, bc); if (sf) return sf; out.notFound = true; out.matches = []; return out; }
-  out.matches = hits.slice(0, 25).map(p => ({ upc: p.upc, sku: p.sku, title: p.title, location: p.location, erp: p.erp_qty }));
+  const pl = await loadPlaces(env);
+  out.matches = hits.slice(0, 25).map(p => ({ upc: p.upc, sku: p.sku, title: p.title, location: p.location || pl.resolve(p.sku), erp: p.erp_qty }));
   if (hits.length === 1 || exact) out.detail = await lookupDetail(env, hits[0]);
   return out;
 }
 async function lookupDetail(env, p) {
   const d = await one(env, 'SELECT COALESCE(SUM(qty),0) q FROM picking WHERE upc=? AND done=0', p.upc), s = parseSku(p.sku);
-  return { upc: p.upc, sku: p.sku, title: p.title, category: p.category, season: p.season, model: s.model, location: p.location, location2: p.location2, rule: '', erp: p.erp_qty, shopify: p.shopify === undefined ? null : p.shopify,
+  return { upc: p.upc, sku: p.sku, title: p.title, category: p.category, season: p.season, model: s.model, location: p.location || (await loadPlaces(env)).resolve(p.sku), location2: p.location2, rule: '', erp: p.erp_qty, shopify: p.shopify === undefined ? null : p.shopify,
     inErp: p.in_erp ? 'Yes' : 'No', inShopify: p.shopify === null || p.shopify === undefined ? 'No' : 'Yes', opening: 0, received: 0, sold: 0, returned: 0, adjust: 0, actual: p.erp_qty, gapActualErp: null, erpShopify: p.shopify === null || p.shopify === undefined ? null : p.erp_qty - p.shopify,
     returnsArea: 0, pendingDemand: d.q, movements: [], hasOpening: false };
 }

@@ -4,6 +4,7 @@ import { agent } from './ai.js';
 import { lostMoney } from './money.js';
 import { userPerms } from './auth.js';
 import { channelReply } from './channels.js';
+import { ctEq } from './security.js';
 const HELP = 'الأوامر:\n/today ملخص النهارده\n/orders حالة الأوردرات\n/low الأصناف اللي هتخلص\n/plan أعمل إيه دلوقتي؟\n/money الفلوس الضايعة\n/id رقم الشات\nأو اكتب أي سؤال عادي.';
 export async function tgSend(env, chat, text) {
   if (!env.TG_TOKEN) return false;
@@ -45,7 +46,7 @@ export async function tgWebhook(env, upd) {
 }
 /** تسجيل الـ webhook (مرة واحدة): POST /tg-setup {key: SETUP_KEY} */
 export async function tgSetup(env, body, origin) {
-  if (!env.SETUP_KEY || body.key !== env.SETUP_KEY) throw err('FORBIDDEN', 'مفتاح الإعداد غلط');
+  if (!env.SETUP_KEY || !ctEq(body.key, env.SETUP_KEY)) throw err('FORBIDDEN', 'مفتاح الإعداد غلط');
   if (!env.TG_TOKEN || !env.TG_HOOK) throw err('BAD_INPUT', 'ضيف TG_TOKEN و TG_HOOK في الأسرار الأول.');
   const r = await (env.fetch || fetch)(`https://api.telegram.org/bot${env.TG_TOKEN}/setWebhook`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: `${origin}/tg/${env.TG_HOOK}`, drop_pending_updates: true }) });
   return { status: r.status };

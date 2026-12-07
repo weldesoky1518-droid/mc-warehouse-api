@@ -1,4 +1,5 @@
 import { trim, num, normBarcode, resolveUpc, parseSku, isCancelled, natCmp, err, all, one, run, batch, prep, cfg, audit, kvSet, chunk, dstr } from './util.js';
+import { loadPlaces } from './places.js';
 export const HOLD_ACTIVE = 'واقف', HOLD_BACK = 'رجع للتحضير', HOLD_FULFILLED = 'اتجهز', HOLD_CANCELLED = 'اتلغى';
 export const NO_LOC = '⚠ بدون مكان';
 export async function cancelTokens(env) { return (await cfg(env, 'Picking.CancelTags', 'cancel,ملغي')).toLowerCase().split(',').map(trim).filter(Boolean); }
@@ -20,7 +21,8 @@ export function allocate(rows, created, basis) {
 export async function rebuildPicking(env, a_force) {
   const tokens = await cancelTokens(env), daysBack = Number(await cfg(env, 'Picking.DaysBack', '30')) || 0, since = daysBack ? Date.now() - daysBack * 86400000 : 0;
   const stockOn = (await cfg(env, 'Picking.StockCheck', 'Yes')).toLowerCase() === 'yes';
-  const prods = await all(env, 'SELECT upc,sku,location,location2,erp_qty,in_erp FROM products');
+  const prods = await all(env, 'SELECT upc,sku,location,location2,erp_qty,in_erp FROM products'), places = await loadPlaces(env);
+  prods.forEach(p => { if (!p.location) p.location = places.resolve(p.sku); });
   const pset = new Set(prods.filter(p => p.in_erp).map(p => p.upc)), pmap = {}, avail = {};
   prods.forEach(p => { pmap[p.upc] = p; avail[p.upc] = p.in_erp ? p.erp_qty : 0; });
   const held = new Set((await all(env, 'SELECT num FROM holds WHERE status=?', HOLD_ACTIVE)).map(h => h.num));

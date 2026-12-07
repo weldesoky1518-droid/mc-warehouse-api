@@ -7,7 +7,9 @@ import { apiAsk, agent } from './ai.js';
 import { applyProposal, clearPriority } from './plan.js';
 import { tgWebhook, tgSetup } from './telegram.js';
 import { waVerify, waWebhook } from './channels.js';
-import { putRulesList, putRuleSave, putRuleDelete, putawaySuggest, putawayAssign } from './putaway.js';
+import { clientIp, ipBlocked, finalize, shopifySigOk, ctEq, MAX_BODY } from './security.js';
+import { putawaySuggest, putawayAssign } from './putaway.js';
+import { placeTree, placeSave, placeBulk, placeExport } from './places.js';
 import { receivingCodes, receivingOpen, receivingScan, receivingUndo, receivingApprove, returnsScan, returnsUndo, putawayList, putawayDone, exceptionsList, exceptionUpdate, adjustAdd, adjustPending, adjustDecide, performance } from './stations.js';
 import { courierSummaryApi, courierListApi } from './courier.js';
 import { chatApi } from './customer.js';
@@ -64,9 +66,10 @@ export const ROUTES = {
   receivingApprove: { perm: 'receiving_approve', fn: (env, a, c) => receivingApprove(env, a, c) },
   returnsScan: { perm: 'returns', fn: (env, a, c) => returnsScan(env, a, c) },
   returnsUndo: { perm: 'returns', fn: (env, a, c) => returnsUndo(env, a, c) },
-  putRulesList: { perm: 'config', fn: env => putRulesList(env) },
-  putRuleSave: { perm: 'config', fn: (env, a, c) => putRuleSave(env, a, c) },
-  putRuleDelete: { perm: 'config', fn: (env, a, c) => putRuleDelete(env, a, c) },
+  placeTree: { perm: 'putaway', fn: (env, a) => placeTree(env, a) },
+  placeSave: { perm: 'config', fn: (env, a, c) => placeSave(env, a, c) },
+  placeBulk: { perm: 'config', fn: (env, a, c) => placeBulk(env, a, c) },
+  placeExport: { perm: 'putaway', fn: env => placeExport(env) },
   putawaySuggest: { perm: 'putaway', fn: (env, a) => putawaySuggest(env, a) },
   putawayAssign: { perm: 'putaway', fn: (env, a, c) => putawayAssign(env, a, c) },
   putawayList: { perm: 'putaway', fn: env => putawayList(env) },
@@ -86,8 +89,7 @@ export const ROUTES = {
   userSave: { perm: 'users', fn: (env, a) => saveUser(env, a) }
 };
 
-const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Allow-Methods': 'POST, GET, OPTIONS', 'Access-Control-Max-Age': '86400' };
-const J = (o, status) => new Response(JSON.stringify(o), { status: status || 200, headers: { 'Content-Type': 'application/json; charset=utf-8', ...CORS } });
+const J = (o, status) => new Response(JSON.stringify(o), { status: status || 200, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
 const SETUP_HTML = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>إعداد أولي</title>
 <style>body{font-family:system-ui;max-width:420px;margin:30px auto;padding:0 16px;background:#0f1724;color:#e8edf5}input,button{width:100%;padding:12px;margin:6px 0;border-radius:8px;border:1px solid #33425a;background:#162033;color:#fff;font-size:16px}button{background:#2dd4bf;color:#06201c;font-weight:700;cursor:pointer}pre{white-space:pre-wrap;background:#162033;padding:10px;border-radius:8px}</style>
 <h2>الإعداد الأولي للنظام</h2><p>اكتب مفتاح الإعداد (SETUP_KEY) اللي حطيته في أسرار Cloudflare.</p>
@@ -96,7 +98,8 @@ const SETUP_HTML = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-
 <script>async function go(path,b){o.textContent='...';try{const r=await fetch(path,{method:'POST',body:JSON.stringify(b)});o.textContent=JSON.stringify(await r.json(),null,1)}catch(e){o.textContent=e.message}}</script></html>`;
 let inited = null;
 const MIGRATIONS = [
-  'CREATE TABLE IF NOT EXISTS putaway_rules (id INTEGER PRIMARY KEY AUTOINCREMENT, season TEXT DEFAULT \'\', category TEXT DEFAULT \'\', zone TEXT, note TEXT DEFAULT \'\')',
+  'ALTER TABLE users ADD COLUMN pw_v INTEGER DEFAULT 0',
+  'CREATE TABLE IF NOT EXISTS place_rules (prefix TEXT PRIMARY KEY, place TEXT NOT NULL)',
   'CREATE TABLE IF NOT EXISTS catalog (vid TEXT PRIMARY KEY, price REAL, ptype TEXT, tags TEXT, handle TEXT) WITHOUT ROWID',
   'ALTER TABLE orders ADD COLUMN tracking TEXT DEFAULT \'\'',
   'CREATE TABLE IF NOT EXISTS count_results (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT, t INTEGER, user TEXT, location TEXT, upc TEXT, title TEXT, expected INTEGER, counted INTEGER, diff INTEGER, status TEXT)',
@@ -134,12 +137,13 @@ export async function dispatch(env, req) {
   const ctx = {};
   if (r.perm !== false) {
     ctx.user = await verifyToken(env, req.token); ctx.perms = await userPerms(env, ctx.user);
+    if (!(ctx.user.pw_v >= 2) && !['changePin', 'me'].includes(req.action)) throw err('MUST_CHANGE', 'لازم تغيّر كلمة السر الأول');
     if (r.perm && !ctx.perms.includes(r.perm)) throw err('FORBIDDEN', 'مش مسموحلك بالعملية دي (' + (PERMS[r.perm] || r.perm) + ')');
   }
   return r.fn(env, req.args || {}, ctx);
 }
 async function setup(env, body) {
-  if (!env.SETUP_KEY || body.key !== env.SETUP_KEY) throw err('FORBIDDEN', 'مفتاح الإعداد غلط');
+  if (!env.SETUP_KEY || !ctEq(body.key, env.SETUP_KEY)) throw err('FORBIDDEN', 'مفتاح الإعداد غلط');
   const n = await one(env, 'SELECT COUNT(*) n FROM users'); if (n.n > 0) throw err('FORBIDDEN', 'الإعداد الأولي اتعمل قبل كده.');
   await seedRoles(env);
   for (const [k, v, note] of DEFAULT_CONFIG) await run(env, 'INSERT OR IGNORE INTO config(k,v,note) VALUES(?,?,?)', k, v, note);
@@ -148,30 +152,39 @@ async function setup(env, body) {
 }
 export default {
   async fetch(request, env, ctx) {
-    if (request.method === 'OPTIONS') return new Response(null, { headers: CORS });
     const url = new URL(request.url);
+    if (request.method === 'OPTIONS') return finalize(env, request, url.pathname, new Response(null, { status: 204 }));
+    return finalize(env, request, url.pathname, await handle(request, env, ctx, url));
+  },
+  /** كل 5 دقايق: يكمّل السحب الجاري، وينزّل التغييرات، ويحدّث التحضير */
+  async scheduled(event, env, ctx) { return runCron(env, ctx); }
+};
+async function handle(request, env, ctx, url) {
     try {
       await ensureInit(env);
       if (request.method === 'GET' && url.pathname === '/setup') return new Response(SETUP_HTML, { headers: { 'Content-Type': 'text/html; charset=utf-8' } });
       if (request.method === 'GET' && url.pathname === '/wa-webhook') return waVerify(env, url);
-      if (request.method === 'GET') return J({ ok: true, app: 'MC Warehouse API (Cloudflare)', version: 8, time: new Date().toISOString() });
-      const raw = await request.text(); let body; try { body = JSON.parse(raw || '{}'); } catch (e) { return J({ ok: false, code: 'BAD_JSON', error: 'طلب غير صالح' }, 400); }
+      if (request.method === 'GET') return J({ ok: true });
+      const cl = Number(request.headers.get('Content-Length') || 0); if (cl > MAX_BODY) return J({ ok: false, code: 'BAD_INPUT', error: 'الطلب كبير جدًا' }, 413);
+      const raw = await request.text(); if (raw.length > MAX_BODY) return J({ ok: false, code: 'BAD_INPUT', error: 'الطلب كبير جدًا' }, 413);
+      let body; try { body = JSON.parse(raw || '{}'); } catch (e) { return J({ ok: false, code: 'BAD_JSON', error: 'طلب غير صالح' }, 400); }
       if (url.pathname === '/wa-webhook') { ctx.waitUntil(waWebhook(env, raw, request.headers.get('X-Hub-Signature-256'))); return new Response('ok'); }
       if (url.pathname === '/setup') return J({ ok: true, data: await setup(env, body) });
       if (url.pathname.startsWith('/tg/')) { if (url.pathname.slice(4) !== env.TG_HOOK) return new Response('ok'); const p = tgWebhook(env, body); ctx.waitUntil(p); return new Response('ok'); }
       if (url.pathname === '/tg-setup') { return J({ ok: true, data: await tgSetup(env, body, url.origin) }); }
       if (url.pathname === '/chat') return J({ ok: true, data: await chatApi(env, body, request) });
-      if (url.pathname === '/shopify-webhook') { await kvSet(env, 'ord_dirty', '1'); return new Response('ok'); }
+      if (url.pathname === '/shopify-webhook') { if (!(await shopifySigOk(env, raw, request.headers.get('X-Shopify-Hmac-Sha256')))) return new Response('forbidden', { status: 401 }); await kvSet(env, 'ord_dirty', '1'); return new Response('ok'); }
+      if (typeof body !== 'object' || body === null || Array.isArray(body)) return J({ ok: false, code: 'BAD_JSON', error: 'طلب غير صالح' }, 400);
+      if (body.action === 'login' || body.action === 'changePin') { body.args = body.args && typeof body.args === 'object' ? body.args : {}; body.args.__ip = clientIp(request); }
       const t0 = Date.now(), data = await dispatch(env, body);
       return J({ ok: true, data, ms: Date.now() - t0 });
     } catch (e) {
       if (isLimitErr(e)) return J({ ok: false, code: 'DB_LIMIT', error: 'قاعدة البيانات وصلت حد الكتابة اليومي. القراءة شغالة، والعمليات المهمة بتتحفظ على جهازك وتتبعت تلقائي أول ما الحد يرجع.' });
       const code = e.apiCode || 'ERROR'; if (code === 'ERROR') { try { await audit(env, 'api', 'api error', e.message); } catch (x) {} }
-      return J({ ok: false, code, error: code === 'ERROR' ? e.message : e.message });
+      return J({ ok: false, code, error: code === 'ERROR' ? 'حصل خطأ في السيرفر. جرّب تاني، ولو اتكرر بلّغ المدير.' : e.message });
     }
-  },
-  /** كل 5 دقايق: يكمّل السحب الجاري، وينزّل التغييرات، ويحدّث التحضير */
-  async scheduled(event, env, ctx) {
+}
+async function runCron(env, ctx) {
     ctx.waitUntil((async () => {
       try { await ensureInit(env); await dailyBackup(env); } catch (e) { try { await audit(env, 'cron', 'backup error', e.message); } catch (x) {} }
       try {
@@ -189,5 +202,4 @@ export default {
         }
       } catch (e) { await audit(env, 'cron', 'cron error', e.message); }
     })());
-  }
-};
+}

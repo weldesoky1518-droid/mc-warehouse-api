@@ -1,4 +1,5 @@
 import { upcCandidates, trim, num, normBarcode, natCmp, err, all, one, run, batch, prep, cfg, audit, dstr, chunk, kvSet } from './util.js';
+import { loadPlaces } from './places.js';
 import { matchReturns } from './courier.js';
 
 export const LOC_NONE = '⚠ بدون مكان', LOC_UNKNOWN = '⚠ باركود غير معروف';
@@ -6,8 +7,8 @@ const okBarcode = b => /^\d{6,14}$/.test(b);
 const bust = env => kvSet(env, 'home_cache', '');
 
 async function prodMap(env, upcs) {
-  const m = {}, list = [...new Set(upcs.filter(Boolean))];
-  for (const c of chunk(list, 90)) (await all(env, `SELECT upc, sku, title, location, location2 FROM products WHERE upc IN (${c.map(() => '?').join(',')})`, ...c)).forEach(p => { m[p.upc] = p; });
+  const m = {}, list = [...new Set(upcs.filter(Boolean))], pl = await loadPlaces(env);
+  for (const c of chunk(list, 90)) (await all(env, `SELECT upc, sku, title, location, location2 FROM products WHERE upc IN (${c.map(() => '?').join(',')})`, ...c)).forEach(p => { if (!p.location) p.location = pl.resolve(p.sku); m[p.upc] = p; });
   return m;
 }
 const locOf = p => (p ? (trim(p.location) || LOC_NONE) : LOC_UNKNOWN);
@@ -152,7 +153,8 @@ export async function returnsUndo(env, a, c) {
 }
 export async function putawayList(env) {
   const rows = await all(env, `SELECT r.upc, COUNT(*) qty, p.sku, p.title, p.location, p.location2, (p.upc IS NOT NULL) known FROM returns_scan r LEFT JOIN products p ON p.upc=r.upc WHERE r.putaway=0 GROUP BY r.upc`);
-  return { rows: rows.map(r => ({ upc: r.upc, sku: trim(r.sku), title: trim(r.title), qty: r.qty, loc: trim(r.location) || (r.known ? LOC_NONE : LOC_UNKNOWN), loc2: trim(r.location2) })).sort((a, b) => natCmp(a.loc, b.loc) || natCmp(a.upc, b.upc)) };
+  const pl = await loadPlaces(env);
+  return { rows: rows.map(r => ({ upc: r.upc, sku: trim(r.sku), title: trim(r.title), qty: r.qty, loc: trim(r.location) || pl.resolve(r.sku) || (r.known ? LOC_NONE : LOC_UNKNOWN), loc2: trim(r.location2) })).sort((a, b) => natCmp(a.loc, b.loc) || natCmp(a.upc, b.upc)) };
 }
 export async function putawayDone(env, a, c) {
   const upc = normBarcode(a.upc), done = a.done !== false, qty = Math.max(1, Number(a.qty) || 1); let n;
