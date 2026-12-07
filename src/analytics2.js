@@ -10,50 +10,54 @@ export async function analyticsX(env, a = {}) {
   const page = trim(a.page);
   if (page === 'onhand') return onhand(env, a);
   if (page === 'shopify') return shopify(env, a);
-  if (page === 'shipping') return shipping(env, a);
+  if (page === 'shipping') return cache('sh' + JSON.stringify([a.days, a.f, !!a.facets]), 120000, () => shipping(env, a), !!a.fresh);
   throw Object.assign(new Error('صفحة غير معروفة'), { code: 'BAD_INPUT' });
 }
 
+/* كاش في ذاكرة الـ isolate: تغيير الفلاتر ميقراش من الداتابيز تاني (يوفّر rows read) */
+const memo = new Map();
+async function cache(key, ttl, fn, fresh) { const m = memo.get(key); if (!fresh && m && Date.now() - m.t < ttl) return m.v; const v = await fn(); memo.set(key, { t: Date.now(), v }); if (memo.size > 12) memo.delete(memo.keys().next().value); return v; }
+const sum = (rows, f) => rows.reduce((x, r) => x + f(r), 0);
+function group(rows, key, valFn) { const m = new Map(); for (const r of rows) { const k = key(r) || ''; let g = m.get(k); if (!g) m.set(k, g = { k, upcs: 0, pieces: 0, value: 0 }); g.upcs++; const q = Math.max(0, r.q); g.pieces += q; g.value += q * (r.price || 0); } return [...m.values()].sort((x, y) => y.pieces - x.pieces).slice(0, 40).map(g => ({ ...g, value: Math.round(g.value) })); }
+
 async function onhand(env, a) {
-  const f = a.f || {}, w = ['in_erp=1'], p = [];
-  const eq = (col, v) => { v = trim(v); if (v) { w.push(col + '=?'); p.push(v); } };
-  eq('category', f.dept); eq('season', f.season); eq('gender', f.gender); eq('color', f.color); eq('size', f.size);
-  const q = trim(f.q).toUpperCase(); if (q) { w.push('(UPPER(sku) LIKE ? OR upc LIKE ? OR UPPER(title) LIKE ?)'); p.push('%' + q + '%', '%' + q + '%', '%' + q + '%'); }
-  if (f.stock === 'zero') w.push('erp_qty=0'); else if (f.stock === 'neg') w.push('erp_qty<0'); else if (f.stock === 'low') w.push('erp_qty BETWEEN 1 AND 2'); else if (f.stock === 'pos') w.push('erp_qty>0');
-  if (f.gap === 'yes') w.push('shopify IS NOT NULL AND shopify<>erp_qty'); if (f.noshop === 'yes') w.push('shopify IS NULL');
-  const W = 'WHERE ' + w.join(' AND '), val = 'SUM(CASE WHEN erp_qty>0 THEN erp_qty*COALESCE(price,0) ELSE 0 END)';
-  const t = await one(env, `SELECT COUNT(*) upcs, COALESCE(SUM(CASE WHEN erp_qty>0 THEN erp_qty ELSE 0 END),0) pieces, COALESCE(${val},0) value, SUM(erp_qty<0) neg, SUM(erp_qty=0) zero, SUM(erp_qty BETWEEN 1 AND 2) low, SUM(shopify IS NOT NULL AND shopify<>erp_qty) gap, SUM(shopify IS NULL) noshop, COUNT(DISTINCT substr(sku,1,instr(sku||' ',' ')-1)) skus FROM products ${W}`, ...p) || {};
-  const grp = col => all(env, `SELECT ${col} k, COUNT(*) upcs, SUM(CASE WHEN erp_qty>0 THEN erp_qty ELSE 0 END) pieces, ROUND(COALESCE(${val},0)) value FROM products ${W} GROUP BY ${col} ORDER BY pieces DESC LIMIT 40`, ...p);
-  const [byDept, bySeason, byGender, bySize, byColor] = await Promise.all([grp('category'), grp('season'), grp('gender'), grp('size'), grp('color')]);
-  const top = await all(env, `SELECT sku,title,upc,erp_qty q,shopify s,location FROM products ${W} ORDER BY erp_qty DESC LIMIT 15`, ...p);
-  const bands = await all(env, `SELECT CASE WHEN price<=0 OR price IS NULL THEN 'بدون سعر' WHEN price<500 THEN 'أقل من 500' WHEN price<1000 THEN '500 - 999' WHEN price<1500 THEN '1000 - 1499' ELSE '1500 فأكثر' END k, COUNT(*) upcs, SUM(CASE WHEN erp_qty>0 THEN erp_qty ELSE 0 END) pieces FROM products ${W} GROUP BY k ORDER BY MIN(COALESCE(price,0))`, ...p);
-  const dist = c => all(env, `SELECT DISTINCT ${c} v FROM products WHERE in_erp=1 AND ${c}<>'' ORDER BY v LIMIT 200`);
-  let facets = null; if (a.facets) { const [d, s, g, c, z] = await Promise.all([dist('category'), dist('season'), dist('gender'), dist('color'), dist('size')]); facets = { dept: d.map(x => x.v), season: s.map(x => x.v), gender: g.map(x => x.v), color: c.map(x => x.v), size: z.map(x => x.v) }; }
+  const f = a.f || {}, fresh = !!a.fresh;
+  const all0 = await cache('oh', 300000, () => all(env, "SELECT sku,title,upc,erp_qty q,shopify s,location,category,season,gender,color,size,price FROM products WHERE in_erp=1"), fresh);
+  const q = trim(f.q).toUpperCase();
+  const rows = all0.filter(r => (!f.dept || r.category === f.dept) && (!f.season || r.season === f.season) && (!f.gender || r.gender === f.gender) && (!f.color || r.color === f.color) && (!f.size || r.size === f.size)
+    && (!q || (r.sku || '').toUpperCase().includes(q) || String(r.upc).includes(q) || (r.title || '').toUpperCase().includes(q))
+    && (!f.stock || (f.stock === 'zero' ? r.q === 0 : f.stock === 'neg' ? r.q < 0 : f.stock === 'low' ? r.q >= 1 && r.q <= 2 : f.stock === 'pos' ? r.q > 0 : true))
+    && (f.gap !== 'yes' || (r.s !== null && r.s !== r.q)) && (f.noshop !== 'yes' || r.s === null));
+  const pl = await loadPlaces(env);
+  const t = { upcs: rows.length, pieces: sum(rows, r => Math.max(0, r.q)), value: Math.round(sum(rows, r => Math.max(0, r.q) * (r.price || 0))), neg: rows.filter(r => r.q < 0).length, zero: rows.filter(r => r.q === 0).length, low: rows.filter(r => r.q >= 1 && r.q <= 2).length, gap: rows.filter(r => r.s !== null && r.s !== r.q).length, noshop: rows.filter(r => r.s === null).length, skus: new Set(rows.map(r => r.sku)).size, noPlace: rows.filter(r => r.q > 0 && !r.location && !pl.find(r.sku)).length };
+  const band = r => !(r.price > 0) ? 'بدون سعر' : r.price < 500 ? 'أقل من 500' : r.price < 1000 ? '500 - 999' : r.price < 1500 ? '1000 - 1499' : '1500 فأكثر';
+  const order = ['بدون سعر', 'أقل من 500', '500 - 999', '1000 - 1499', '1500 فأكثر'];
+  const bands = group(rows, band).sort((x, y) => order.indexOf(x.k) - order.indexOf(y.k));
+  const top = rows.slice().sort((x, y) => y.q - x.q).slice(0, 15).map(r => ({ sku: r.sku, title: r.title, upc: r.upc, q: r.q, s: r.s, location: r.location }));
+  let facets = null; if (a.facets) { const d = k => [...new Set(all0.map(r => r[k]).filter(Boolean))].sort().slice(0, 200); facets = { dept: d('category'), season: d('season'), gender: d('gender'), color: d('color'), size: d('size') }; }
   let names = {}; try { names = JSON.parse((await kvGet(env, 'dept_names')) || '{}'); } catch (e) { }
-  let noPlace = null; if (!q && !f.size && !f.color) { const pl = await loadPlaces(env); const rows = await all(env, `SELECT sku,location FROM products ${W} AND erp_qty>0`, ...p); noPlace = rows.filter(r => !r.location && !pl.find(r.sku)).length; }
-  return { page: 'onhand', names, facets, totals: { ...t, value: Math.round(t.value || 0), noPlace }, byDept, bySeason, byGender, bySize, byColor, bands, top };
+  return { page: 'onhand', names, facets, totals: t, byDept: group(rows, r => r.category), bySeason: group(rows, r => r.season), byGender: group(rows, r => r.gender), bySize: group(rows, r => r.size), byColor: group(rows, r => r.color), bands, top };
 }
 
 async function shopify(env, a) {
-  const f = a.f || {}, days = lim(a.days, 30, 180), since = Date.now() - days * 864e5, from = dstr(since).slice(0, 10);
-  const w = ['1=1'], p = [];
-  const q = trim(f.q).toUpperCase(); if (q) { w.push('(UPPER(v.sku) LIKE ? OR v.upc LIKE ? OR UPPER(v.title) LIKE ?)'); p.push('%' + q + '%', '%' + q + '%', '%' + q + '%'); }
-  if (f.ptype) { w.push('c.ptype=?'); p.push(trim(f.ptype)); }
-  if (f.stock === 'zero') w.push('v.available=0'); else if (f.stock === 'neg') w.push('v.available<0'); else if (f.stock === 'pos') w.push('v.available>0'); else if (f.stock === 'low') w.push('v.available BETWEEN 1 AND 2');
-  if (f.match === 'no') w.push('v.upc IS NOT NULL AND v.upc<>\'\' AND NOT EXISTS (SELECT 1 FROM products p WHERE p.upc=v.upc AND p.in_erp=1)');
-  if (f.match === 'nobc') w.push('(v.upc IS NULL OR v.upc=\'\')');
-  const W = 'WHERE ' + w.join(' AND '), J = 'FROM shopify_variants v LEFT JOIN catalog c ON c.vid=v.vid';
-  const t = await one(env, `SELECT COUNT(*) variants, COALESCE(SUM(CASE WHEN v.available>0 THEN v.available ELSE 0 END),0) pieces, SUM(v.available=0) zero, SUM(v.available<0) neg, SUM(v.available BETWEEN 1 AND 2) low, SUM(v.upc IS NULL OR v.upc='') nobc, COALESCE(SUM(CASE WHEN v.available>0 THEN v.available*COALESCE(c.price,0) ELSE 0 END),0) value ${J} ${W}`, ...p) || {};
-  const byType = await all(env, `SELECT COALESCE(NULLIF(c.ptype,''),'—') k, COUNT(*) variants, SUM(CASE WHEN v.available>0 THEN v.available ELSE 0 END) pieces, SUM(v.available=0) zero ${J} ${W} GROUP BY k ORDER BY pieces DESC LIMIT 30`, ...p);
-  const notInOnHand = (await one(env, `SELECT COUNT(*) n FROM shopify_variants v WHERE v.upc<>'' AND v.upc IS NOT NULL AND NOT EXISTS (SELECT 1 FROM products p WHERE p.upc=v.upc AND p.in_erp=1)`)) || {};
-  const onhandNotShop = (await one(env, `SELECT COUNT(*) n FROM products WHERE in_erp=1 AND erp_qty>0 AND shopify IS NULL`)) || {};
-  // مبيعات الفترة (أوردرات غير ملغية)
-  const sold = await all(env, `SELECT ol.sku sku, MAX(ol.title) title, SUM(ol.qty) qty FROM order_lines ol JOIN orders o ON o.num=ol.num WHERE o.cancelled=0 AND substr(o.cdate,1,10)>=? GROUP BY ol.sku ORDER BY qty DESC LIMIT 15`, from);
-  const oos = await all(env, `SELECT v.sku sku, MAX(v.title) title, SUM(ol.qty) qty FROM order_lines ol JOIN orders o ON o.num=ol.num JOIN shopify_variants v ON v.upc=ol.upc AND v.upc<>'' WHERE o.cancelled=0 AND substr(o.cdate,1,10)>=? AND v.available<=0 GROUP BY v.sku ORDER BY qty DESC LIMIT 15`, from);
-  const typeSales = await all(env, `SELECT COALESCE(NULLIF(ol.ptype,''),'—') k, SUM(ol.qty) qty, COUNT(DISTINCT ol.num) orders FROM order_lines ol JOIN orders o ON o.num=ol.num WHERE o.cancelled=0 AND substr(o.cdate,1,10)>=? GROUP BY k ORDER BY qty DESC LIMIT 15`, from);
-  const list = await all(env, `SELECT v.sku,v.title,v.upc,v.available av,c.price,c.ptype ${J} ${W} ORDER BY v.available DESC LIMIT 25`, ...p);
-  let ptypes = null; if (a.facets) ptypes = (await all(env, `SELECT DISTINCT ptype v FROM catalog WHERE ptype<>'' ORDER BY v LIMIT 200`)).map(x => x.v);
-  return { page: 'shopify', days, ptypes, totals: { ...t, value: Math.round(t.value || 0), notInOnHand: notInOnHand.n, onhandNotShop: onhandNotShop.n }, byType, sold, oos, typeSales, list };
+  const f = a.f || {}, days = lim(a.days, 30, 180), from = dstr(Date.now() - days * 864e5).slice(0, 10), fresh = !!a.fresh;
+  const vars = await cache('sv', 600000, () => all(env, 'SELECT v.sku sku,v.title title,v.upc upc,v.available av,c.price price,c.ptype ptype FROM shopify_variants v LEFT JOIN catalog c ON c.vid=v.vid'), fresh);
+  const prod = await cache('sp', 300000, () => all(env, 'SELECT upc,erp_qty q,shopify s FROM products WHERE in_erp=1'), fresh);
+  const have = new Set(prod.map(p => p.upc)), q = trim(f.q).toUpperCase();
+  const rows = vars.filter(v => (!f.ptype || v.ptype === f.ptype) && (!q || (v.sku || '').toUpperCase().includes(q) || String(v.upc || '').includes(q) || (v.title || '').toUpperCase().includes(q))
+    && (!f.stock || (f.stock === 'zero' ? v.av === 0 : f.stock === 'neg' ? v.av < 0 : f.stock === 'low' ? v.av >= 1 && v.av <= 2 : f.stock === 'pos' ? v.av > 0 : true))
+    && (f.match !== 'no' || (v.upc && !have.has(v.upc))) && (f.match !== 'nobc' || !v.upc));
+  const t = { variants: rows.length, pieces: sum(rows, v => Math.max(0, v.av)), zero: rows.filter(v => v.av === 0).length, neg: rows.filter(v => v.av < 0).length, low: rows.filter(v => v.av >= 1 && v.av <= 2).length, nobc: rows.filter(v => !v.upc).length, value: Math.round(sum(rows, v => Math.max(0, v.av) * (v.price || 0))), notInOnHand: vars.filter(v => v.upc && !have.has(v.upc)).length, onhandNotShop: prod.filter(p => p.q > 0 && p.s === null).length };
+  const tm = new Map(); for (const v of rows) { const k = v.ptype || '—'; let g = tm.get(k); if (!g) tm.set(k, g = { k, variants: 0, pieces: 0, zero: 0 }); g.variants++; g.pieces += Math.max(0, v.av); if (v.av === 0) g.zero++; }
+  const byType = [...tm.values()].sort((x, y) => y.pieces - x.pieces).slice(0, 30);
+  const list = rows.slice().sort((x, y) => y.av - x.av).slice(0, 25).map(v => ({ sku: v.sku, title: v.title, upc: v.upc, av: v.av, price: v.price, ptype: v.ptype }));
+  const sold = await cache('so' + days, 300000, async () => ({
+    sold: await all(env, 'SELECT ol.sku sku, MAX(ol.title) title, SUM(ol.qty) qty FROM order_lines ol JOIN orders o ON o.num=ol.num WHERE o.cancelled=0 AND substr(o.cdate,1,10)>=? GROUP BY ol.sku ORDER BY qty DESC LIMIT 15', from),
+    typeSales: await all(env, "SELECT COALESCE(NULLIF(ol.ptype,''),'—') k, SUM(ol.qty) qty, COUNT(DISTINCT ol.num) orders FROM order_lines ol JOIN orders o ON o.num=ol.num WHERE o.cancelled=0 AND substr(o.cdate,1,10)>=? GROUP BY k ORDER BY qty DESC LIMIT 15", from),
+    byUpc: await all(env, "SELECT ol.upc upc, MAX(ol.sku) sku, MAX(ol.title) title, SUM(ol.qty) qty FROM order_lines ol JOIN orders o ON o.num=ol.num WHERE o.cancelled=0 AND ol.upc<>'' AND substr(o.cdate,1,10)>=? GROUP BY ol.upc ORDER BY qty DESC LIMIT 300", from) }), fresh);
+  const av = new Map(vars.map(v => [v.upc, v.av])); const oos = sold.byUpc.filter(r => av.has(r.upc) && av.get(r.upc) <= 0).slice(0, 15).map(r => ({ sku: r.sku, title: r.title, qty: r.qty }));
+  let ptypes = null; if (a.facets) ptypes = [...new Set(vars.map(v => v.ptype).filter(Boolean))].sort().slice(0, 200);
+  return { page: 'shopify', days, ptypes, totals: t, byType, sold: sold.sold, oos, typeSales: sold.typeSales, list };
 }
 
 async function shipping(env, a) {
