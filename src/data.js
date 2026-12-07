@@ -42,7 +42,7 @@ async function importOnHand(env, vals) {
   await batch(env, stm);
   if (Object.keys(depts).length) { const cur = await kvGet(env, 'dept_names'); const js = JSON.stringify(depts); if (cur !== js) await kvSet(env, 'dept_names', js); }
   await linkShopify(env);
-  const msg = `On Hand: ${st.rows} صنف | جديد ${added} | اتغيّر ${changed} | اختفى ${gone}\nاستبعدت: إجمالي ${st.grandTotal} | فاضي ${st.blank} | باركود مكرر اتجمّع ${st.dupBarcode} | سالب ${st.negative}`;
+  const msg = `On Hand (${cS1 >= 0 ? 'الشكل الجديد SKU 1' : 'الشكل القديم'}): ${st.rows} صنف | جديد ${added} | اتغيّر ${changed} | اختفى ${gone}\nاستبعدت: إجمالي ${st.grandTotal} | فاضي ${st.blank} | باركود مكرر اتجمّع ${st.dupBarcode} | سالب ${st.negative}`;
   return { ...st, added, changed, gone, message: msg };
 }
 export async function importChunk(env, a, c) {
@@ -185,13 +185,14 @@ export async function configSet(env, a, c) {
   await audit(env, c.user.username, 'config', key); return { ok: true };
 }
 const locCode = s => trim(s).toUpperCase().replace(/\s+/g, '');
-export async function locList(env) { return { rows: await all(env, 'SELECT code,warehouse,cabinet,shelf,note,(SELECT COUNT(*) FROM products p WHERE p.location=locations.code) AS items FROM locations ORDER BY code') }; }
+export async function locList(env) { return { rows: await all(env, 'SELECT code,warehouse,cabinet,shelf,note,(SELECT COUNT(*) FROM products p WHERE p.location=locations.code) AS items,(SELECT COUNT(*) FROM place_rules r WHERE r.place=locations.code) AS rules FROM locations ORDER BY code') }; }
 export async function locSave(env, a, c) {
-  const code = locCode(a.code); if (!code) throw err('BAD_INPUT', 'اكتب كود المكان');
+  const wh = trim(a.warehouse), cb = trim(a.cabinet).toUpperCase(), sh = trim(a.shelf);
+  const code = locCode(a.code) || (wh && cb && sh ? locCode(wh) + ',' + cb + sh : ''); if (!code) throw err('BAD_INPUT', 'اختار المخزن والدولاب والرف');
   await run(env, `INSERT INTO locations(code,warehouse,cabinet,shelf,note) VALUES(?,?,?,?,?) ON CONFLICT(code) DO UPDATE SET warehouse=excluded.warehouse,cabinet=excluded.cabinet,shelf=excluded.shelf,note=excluded.note`, code, trim(a.warehouse), trim(a.cabinet), trim(a.shelf), trim(a.note));
   await audit(env, c.user.username, 'loc save', code); return { code };
 }
-export async function locDelete(env, a, c) { const code = locCode(a.code); const n = await one(env, 'SELECT COUNT(*) n FROM products WHERE location=?', code); if (n.n) throw err('BAD_INPUT', 'المكان ده مربوط بـ ' + n.n + ' صنف. انقلهم الأول.'); await run(env, 'DELETE FROM locations WHERE code=?', code); return {}; }
+export async function locDelete(env, a, c) { const code = locCode(a.code); const n = await one(env, 'SELECT (SELECT COUNT(*) FROM products WHERE location=?1)+(SELECT COUNT(*) FROM place_rules WHERE place=?1) n', code); if (n.n) throw err('BAD_INPUT', 'المكان ده مربوط بـ ' + n.n + ' صنف. انقلهم الأول.'); await run(env, 'DELETE FROM locations WHERE code=?', code); return {}; }
 /** ربط أصناف بمكان: بالـ UPC أو بمقدمة الـ SKU */
 export async function setLocation(env, a, c) {
   const code = locCode(a.code); if (code && !(await one(env, 'SELECT 1 FROM locations WHERE code=?', code))) throw err('BAD_INPUT', 'المكان ' + code + ' مش متسجّل. ضيفه الأول.');
@@ -200,4 +201,13 @@ export async function setLocation(env, a, c) {
   if (upcs.length) for (const ch of chunk(upcs, 80)) n += ((await run(env, `UPDATE products SET location=? WHERE upc IN (${ch.map(() => '?').join(',')})`, code, ...ch)).meta || {}).changes || 0;
   if (pre) n += ((await run(env, `UPDATE products SET location=? WHERE UPPER(sku) LIKE ?`, code, pre.replace(/[%_]/g, '') + '%')).meta || {}).changes || 0;
   await audit(env, c.user.username, 'setLocation', code + ' x' + n); await kvSet(env, 'home_cache', ''); return { changed: n };
+}
+
+/** خيارات القوايم (مخزن/دولاب/رف) قابلة للتعديل */
+const DEF_OPTS = { warehouse: ['Main', 'Office 1', 'Office 2'], cabinet: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split(''), shelf: ['1', '2', '3', '4', '5', '6', '7'] };
+export async function locOptions(env) { let o = {}; try { o = JSON.parse((await kvGet(env, 'loc_opts')) || '{}'); } catch (e) { } return { warehouse: o.warehouse && o.warehouse.length ? o.warehouse : DEF_OPTS.warehouse, cabinet: o.cabinet && o.cabinet.length ? o.cabinet : DEF_OPTS.cabinet, shelf: o.shelf && o.shelf.length ? o.shelf : DEF_OPTS.shelf }; }
+export async function locOptionsSave(env, a, c) {
+  const k = trim(a.key); if (!DEF_OPTS[k]) throw err('BAD_INPUT', 'خيار غير معروف');
+  const vals = [...new Set((a.values || []).map(v => trim(v)).filter(Boolean).map(v => v.slice(0, 30)))].slice(0, 100); if (!vals.length) throw err('BAD_INPUT', 'لازم يفضل خيار واحد على الأقل');
+  const cur = await locOptions(env); cur[k] = k === 'cabinet' ? vals.map(v => v.toUpperCase()) : vals; await kvSet(env, 'loc_opts', JSON.stringify(cur)); await audit(env, c.user.username, 'loc options', k); return cur;
 }

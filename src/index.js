@@ -3,14 +3,14 @@ import { trim, err, all, one, run, audit, kvGet, kvSet, cfg, nowMs, DEFAULT_CONF
 import { PERMS, login, verifyToken, userPerms, publicUser, seedRoles, saveUser, changePin } from './auth.js';
 import { syncVariants, syncOrders, shopifyStatus, shopifyConfigured } from './shopify.js';
 import { rebuildPicking, pickingList, pickingDone, holdOrders, holdList, releaseOrders } from './picking.js';
-import { importChunk, home, lookup, lookupAll, compare, barcodeGaps, reorderList, configList, configSet, locList, locSave, locDelete, setLocation, linkShopify } from './data.js';
+import { importChunk, home, lookup, lookupAll, compare, barcodeGaps, reorderList, configList, configSet, locList, locSave, locDelete, setLocation, linkShopify, locOptions, locOptionsSave } from './data.js';
 import { apiAsk, agent } from './ai.js';
 import { applyProposal, clearPriority } from './plan.js';
 import { tgWebhook, tgSetup } from './telegram.js';
 import { waVerify, waWebhook } from './channels.js';
 import { clientIp, ipBlocked, finalize, shopifySigOk, ctEq, MAX_BODY } from './security.js';
 import { putawaySuggest, putawayAssign } from './putaway.js';
-import { placeTree, placeSave, placeBulk, placeExport } from './places.js';
+import { placeTree, placeSave, placeBulk, placeExport, skuOptions } from './places.js';
 import { receivingCodes, receivingOpen, receivingScan, receivingUndo, receivingApprove, returnsScan, returnsUndo, putawayList, putawayDone, exceptionsList, exceptionUpdate, adjustAdd, adjustPending, adjustDecide, performance } from './stations.js';
 import { courierSummaryApi, courierListApi } from './courier.js';
 import { chatApi } from './customer.js';
@@ -70,6 +70,10 @@ export const ROUTES = {
   placeTree: { perm: 'putaway', fn: (env, a) => placeTree(env, a) },
   placeSave: { perm: 'config', fn: (env, a, c) => placeSave(env, a, c) },
   placeBulk: { perm: 'config', fn: (env, a, c) => placeBulk(env, a, c) },
+  skuOptions: { perm: 'putaway', fn: (env, a) => skuOptions(env, a) },
+  locOptions: { perm: 'putaway', fn: env => locOptions(env) },
+  locOptionsSave: { perm: 'config', fn: (env, a, c) => locOptionsSave(env, a, c) },
+  locListPub: { perm: 'putaway', fn: async env => { const r = await locList(env); return { rows: r.rows.map(x => ({ code: x.code, warehouse: x.warehouse, cabinet: x.cabinet, shelf: x.shelf })) }; } },
   placeExport: { perm: 'putaway', fn: env => placeExport(env) },
   putawaySuggest: { perm: 'putaway', fn: (env, a) => putawaySuggest(env, a) },
   putawayAssign: { perm: 'putaway', fn: (env, a, c) => putawayAssign(env, a, c) },

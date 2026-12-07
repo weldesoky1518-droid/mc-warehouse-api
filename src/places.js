@@ -69,3 +69,20 @@ export async function placeBulk(env, a, c) {
   return { saved: ok.length, bad: badl.slice(0, 10) };
 }
 export async function placeExport(env) { return { rows: await all(env, 'SELECT prefix,place FROM place_rules ORDER BY prefix') }; }
+
+/** قوايم الربط: الأقسام، وأكواد المنتجات بألوانها داخل قسم (من On Hand) مع مكانها الحالي */
+export async function skuOptions(env, a) {
+  let names = {}; try { names = JSON.parse((await kvGet(env, 'dept_names')) || '{}'); } catch (e) { }
+  const dept = norm(a.dept);
+  if (!dept) {
+    const rows = await all(env, "SELECT category k, COUNT(*) upcs, SUM(CASE WHEN erp_qty>0 THEN erp_qty ELSE 0 END) pieces FROM products WHERE in_erp=1 AND category<>'' GROUP BY category ORDER BY category");
+    return { depts: rows.map(r => ({ key: r.k, name: names[r.k] || '', upcs: r.upcs, pieces: r.pieces })) };
+  }
+  const prods = await all(env, 'SELECT sku,erp_qty,location FROM products WHERE in_erp=1 AND category=?', dept), pl = await loadPlaces(env), g = new Map();
+  for (const p of prods) {
+    const lv = skuLevels(p.sku); if (!lv || lv.length < 3) continue; const key = keyOf(lv.slice(0, 4)); let r = g.get(key);
+    if (!r) { const f = pl.find(p.sku); r = { key, season: lv[1], code: lv[2], color: lv[3] || '', upcs: 0, pieces: 0, place: (pl.rules.get(key) || (f && f.place) || ''), own: pl.rules.get(key) || '' }; g.set(key, r); }
+    r.upcs++; r.pieces += Math.max(0, Number(p.erp_qty) || 0);
+  }
+  return { dept, name: names[dept] || '', rows: [...g.values()].sort((x, y) => x.code.localeCompare(y.code) || x.color.localeCompare(y.color)).slice(0, 800) };
+}
