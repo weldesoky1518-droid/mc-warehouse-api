@@ -86,3 +86,14 @@ export async function skuOptions(env, a) {
   }
   return { dept, name: names[dept] || '', rows: [...g.values()].sort((x, y) => x.code.localeCompare(y.code) || x.color.localeCompare(y.color)).slice(0, 800) };
 }
+
+/** حذف مكان مع فك كل ربطه (أصناف + قواعد). الواجهة بتطلب تأكيد قبلها */
+export async function locDeleteForce(env, a, c) {
+  const code = trim(a.code).toUpperCase().replace(/\s+/g, ''); if (!code) throw err('BAD_INPUT', 'كود المكان ناقص');
+  const items = (await run(env, "UPDATE products SET location='' WHERE location=?", code)).meta?.changes || 0;
+  const rules = (await run(env, 'DELETE FROM place_rules WHERE place=?', code)).meta?.changes || 0;
+  await run(env, 'DELETE FROM locations WHERE code=?', code);
+  await audit(env, c.user.username, 'locDeleteForce', code + ' items ' + items + ' rules ' + rules);
+  if (items || rules) await afterChange(env);
+  return { items, rules };
+}

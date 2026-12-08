@@ -10,7 +10,7 @@ import { tgWebhook, tgSetup } from './telegram.js';
 import { waVerify, waWebhook } from './channels.js';
 import { clientIp, ipBlocked, finalize, shopifySigOk, ctEq, MAX_BODY } from './security.js';
 import { putawaySuggest, putawayAssign } from './putaway.js';
-import { placeTree, placeSave, placeBulk, placeExport, skuOptions } from './places.js';
+import { placeTree, placeSave, placeBulk, placeExport, skuOptions, locDeleteForce } from './places.js';
 import { receivingCodes, receivingOpen, receivingScan, receivingUndo, receivingApprove, returnsScan, returnsUndo, putawayList, putawayDone, exceptionsList, exceptionUpdate, adjustAdd, adjustPending, adjustDecide, performance } from './stations.js';
 import { courierSummaryApi, courierListApi } from './courier.js';
 import { chatApi } from './customer.js';
@@ -51,6 +51,7 @@ export const ROUTES = {
   locList: { perm: 'config', fn: env => locList(env) },
   locSave: { perm: 'config', fn: (env, a, c) => locSave(env, a, c) },
   locDelete: { perm: 'config', fn: (env, a, c) => locDelete(env, a, c) },
+  locDeleteForce: { perm: 'config', fn: (env, a, c) => locDeleteForce(env, a, c) },
   setLocation: { perm: 'config', fn: (env, a, c) => setLocation(env, a, c) },
   ask: { perm: 'ask', fn: (env, a, c) => apiAsk(env, a, c) },
   aiApply: { perm: 'ai_apply', fn: (env, a, c) => applyProposal(env, trim(a.id), uname(c)) },
