@@ -74,7 +74,7 @@ export const ROUTES = {
   skuOptions: { perm: 'putaway', fn: (env, a) => skuOptions(env, a) },
   locOptions: { perm: 'putaway', fn: env => locOptions(env) },
   locOptionsSave: { perm: 'config', fn: (env, a, c) => locOptionsSave(env, a, c) },
-  locListPub: { perm: 'putaway', fn: async env => { const r = await locList(env); return { rows: r.rows.map(x => ({ code: x.code, warehouse: x.warehouse, cabinet: x.cabinet, shelf: x.shelf })) }; } },
+  locListPub: { perm: 'putaway', fn: async env => { const r = await locList(env); return { rows: r.rows.map(x => ({ code: x.code, warehouse: x.warehouse, section: x.section, cabinet: x.cabinet, shelf: x.shelf })) }; } },
   placeExport: { perm: 'putaway', fn: env => placeExport(env) },
   putawaySuggest: { perm: 'putaway', fn: (env, a) => putawaySuggest(env, a) },
   putawayAssign: { perm: 'putaway', fn: (env, a, c) => putawayAssign(env, a, c) },
@@ -106,6 +106,7 @@ const SETUP_HTML = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-
 let inited = null;
 const MIGRATIONS = [
   'ALTER TABLE users ADD COLUMN pw_v INTEGER DEFAULT 0',
+  'ALTER TABLE locations ADD COLUMN section TEXT DEFAULT \'\'',
   'ALTER TABLE products ADD COLUMN gender TEXT DEFAULT \'\'',
   'ALTER TABLE products ADD COLUMN color TEXT DEFAULT \'\'',
   'ALTER TABLE products ADD COLUMN size TEXT DEFAULT \'\'',

@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS picking (k TEXT PRIMARY KEY, num TEXT, cdate TEXT, ca
 CREATE INDEX IF NOT EXISTS ix_pick_num ON picking(num);
 CREATE TABLE IF NOT EXISTS holds (num TEXT PRIMARY KEY, reason TEXT, status TEXT, by TEXT, at INTEGER);
 CREATE TABLE IF NOT EXISTS barcode_gaps (id INTEGER PRIMARY KEY AUTOINCREMENT, num TEXT, sku TEXT, variant TEXT, bc TEXT, su TEXT, issue TEXT, used TEXT);
-CREATE TABLE IF NOT EXISTS locations (code TEXT PRIMARY KEY, warehouse TEXT, cabinet TEXT, shelf TEXT, note TEXT);
+CREATE TABLE IF NOT EXISTS locations (code TEXT PRIMARY KEY, warehouse TEXT, section TEXT DEFAULT '', cabinet TEXT, shelf TEXT, note TEXT);
 CREATE TABLE IF NOT EXISTS import_stage (kind TEXT, seq INTEGER, i INTEGER, row TEXT);
 CREATE TABLE IF NOT EXISTS courier (waybill TEXT PRIMARY KEY, status TEXT, type TEXT, num TEXT, account TEXT, collected TEXT, signed TEXT, reason TEXT, cod REAL, pieces INTEGER, updated INTEGER, items TEXT DEFAULT '', returned_in TEXT DEFAULT '', last_scan TEXT DEFAULT '', vip INTEGER DEFAULT 0, attempts INTEGER DEFAULT 0, fee REAL DEFAULT 0, first_seen INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS proposals (id TEXT PRIMARY KEY, kind TEXT, summary TEXT, payload TEXT, by TEXT, at INTEGER, status TEXT DEFAULT 'open');
