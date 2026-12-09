@@ -11,6 +11,7 @@ CREATE INDEX IF NOT EXISTS ix_sv_upc ON shopify_variants(upc);
 CREATE TABLE IF NOT EXISTS orders (num TEXT PRIMARY KEY, oid TEXT, created INTEGER, cdate TEXT, cancelled INTEGER DEFAULT 0, tags TEXT DEFAULT '', subtotal REAL DEFAULT 0, shipping REAL DEFAULT 0, financial TEXT DEFAULT '', gateways TEXT DEFAULT '', cod INTEGER DEFAULT 0, fulfillment TEXT DEFAULT '', tracking TEXT DEFAULT '', gen INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS order_lines (id INTEGER PRIMARY KEY AUTOINCREMENT, num TEXT, sku TEXT, upc TEXT, qty INTEGER, unful INTEGER, title TEXT, variant TEXT, ptype TEXT, issue TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS ix_ol_num ON order_lines(num);
+CREATE INDEX IF NOT EXISTS ix_ol_unful ON order_lines(num) WHERE unful>0;
 CREATE TABLE IF NOT EXISTS picking (k TEXT PRIMARY KEY, num TEXT, cdate TEXT, category TEXT, location TEXT, location2 TEXT, qty INTEGER, sku TEXT, cs TEXT, title TEXT, upc TEXT, flags TEXT, short INTEGER DEFAULT 0, ready INTEGER DEFAULT 1, done INTEGER DEFAULT 0, done_by TEXT, done_at INTEGER, prio INTEGER DEFAULT 0, oid TEXT);
 CREATE INDEX IF NOT EXISTS ix_pick_num ON picking(num);
 CREATE TABLE IF NOT EXISTS holds (num TEXT PRIMARY KEY, reason TEXT, status TEXT, by TEXT, at INTEGER);

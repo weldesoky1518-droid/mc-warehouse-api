@@ -1,5 +1,5 @@
 import { analyticsX } from './analytics2.js';
-import { trim, err, all, one, run, audit, kvGet, kvSet, cfg, nowMs, DEFAULT_CONFIG } from './util.js';
+import { trim, err, all, one, run, audit, kvGet, kvSet, kvDel, cfg, nowMs, DEFAULT_CONFIG } from './util.js';
 import { PERMS, login, verifyToken, userPerms, publicUser, seedRoles, saveUser, changePin } from './auth.js';
 import { syncVariants, syncOrders, shopifyStatus, shopifyConfigured } from './shopify.js';
 import { rebuildPicking, pickingList, pickingDone, holdOrders, holdList, releaseOrders } from './picking.js';
@@ -106,6 +106,7 @@ const SETUP_HTML = `<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-
 let inited = null;
 const MIGRATIONS = [
   'ALTER TABLE users ADD COLUMN pw_v INTEGER DEFAULT 0',
+  'CREATE INDEX IF NOT EXISTS ix_ol_unful ON order_lines(num) WHERE unful>0',
   'ALTER TABLE locations ADD COLUMN section TEXT DEFAULT \'\'',
   'ALTER TABLE products ADD COLUMN gender TEXT DEFAULT \'\'',
   'ALTER TABLE products ADD COLUMN color TEXT DEFAULT \'\'',
@@ -152,8 +153,12 @@ export async function dispatch(env, req) {
     if (!(ctx.user.pw_v >= 2) && !['changePin', 'me'].includes(req.action)) throw err('MUST_CHANGE', 'لازم تغيّر كلمة السر الأول');
     if (r.perm && !ctx.perms.includes(r.perm)) throw err('FORBIDDEN', 'مش مسموحلك بالعملية دي (' + (PERMS[r.perm] || r.perm) + ')');
   }
-  return r.fn(env, req.args || {}, ctx);
+  const out = await r.fn(env, req.args || {}, ctx);
+  if (PICK_ACTIONS.has(req.action)) { try { await kvSet(env, 'pick_dirty', '1'); } catch (e) {} }
+  if (req.action === 'importChunk') { try { await kvSet(env, 'link_dirty', '1'); } catch (e) {} } // الـ cron هيحدّث التحضير في أقرب دورة
+  return out;
 }
+const PICK_ACTIONS = new Set(['importChunk', 'holdOrders', 'configSet', 'setLocation', 'putawayAssign', 'putawayDone', 'adjustDecide', 'locSave', 'locDelete']);
 async function setup(env, body) {
   if (!env.SETUP_KEY || !ctEq(body.key, env.SETUP_KEY)) throw err('FORBIDDEN', 'مفتاح الإعداد غلط');
   const n = await one(env, 'SELECT COUNT(*) n FROM users'); if (n.n > 0) throw err('FORBIDDEN', 'الإعداد الأولي اتعمل قبل كده.');
@@ -203,11 +208,19 @@ async function runCron(env, ctx) {
         if (!shopifyConfigured(env)) return;
         await ensureInit(env);
         const everyH = Number(await cfg(env, 'Sync.EveryHours', '3')) || 3, lastInv = Number(await kvGet(env, 'last_inv_sync') || 0), invRunning = await kvGet(env, 'job_inv');
-        if (invRunning || Date.now() - lastInv > everyH * 3600000) { const r = await syncVariants(env); if (!r.partial) await linkShopify(env); }
+        if (invRunning || Date.now() - lastInv > everyH * 3600000) { const r = await syncVariants(env);
+          // الربط بيقرا عشرات الآلاف من الصفوف، فبيتعمل بس لو مخزون Shopify أو On Hand اتغير فعلاً
+          if (!r.partial && (r.changed || (await kvGet(env, 'link_dirty')) || !(await kvGet(env, 'last_link')))) { await kvDel(env, 'link_dirty'); await linkShopify(env); await kvSet(env, 'last_link', String(Date.now())); } }
         const ordRunning = await kvGet(env, 'job_ord'), last = Number(await kvGet(env, 'last_ord_sync') || 0);
         if (ordRunning || (await kvGet(env, 'ord_dirty')) || Date.now() - last > (Number(await cfg(env, 'Sync.OrdersMinutes', '5')) || 5) * 60000) {
           await run(env, 'DELETE FROM kv WHERE k=?', 'ord_dirty');
-          const s = await syncOrders(env, 'inc'); if (!s.partial) { await rebuildPicking(env); await kvSet(env, 'home_cache', ''); try { await shortAlert(env); } catch (e) {} }
+          const s = await syncOrders(env, 'inc');
+          if (!s.partial) {
+            // إعادة بناء التحضير بس لو في حاجة اتغيرت فعلاً (توفير قراءات D1). شبكة أمان: مرة كل ساعة على الأقل
+            const pd = await kvGet(env, 'pick_dirty'), lastP = Number(await kvGet(env, 'last_picking') || 0);
+            if (pd || s.pick || Date.now() - lastP > 60 * 60000) { if (pd) await kvDel(env, 'pick_dirty'); await rebuildPicking(env); await kvSet(env, 'home_cache', ''); try { await shortAlert(env); } catch (e) {} }
+            else if (s.writes) await kvSet(env, 'home_cache', '');
+          }
         }
         try { await dailyReport(env); } catch (e) {
           /* تقرير الصبح اختياري */

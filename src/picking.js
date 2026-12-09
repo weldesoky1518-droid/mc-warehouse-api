@@ -26,7 +26,8 @@ export async function rebuildPicking(env, a_force) {
   const pset = new Set(prods.filter(p => p.in_erp).map(p => p.upc)), pmap = {}, avail = {};
   prods.forEach(p => { pmap[p.upc] = p; avail[p.upc] = p.in_erp ? p.erp_qty : 0; });
   const held = new Set((await all(env, 'SELECT num FROM holds WHERE status=?', HOLD_ACTIVE)).map(h => h.num));
-  const lines = await all(env, `SELECT o.num,o.oid,o.created,o.cdate,o.cancelled,o.tags,l.sku,l.upc AS bc,l.unful,l.title,l.variant,l.ptype FROM order_lines l JOIN orders o ON o.num=l.num WHERE l.unful>0 AND o.created>=?`, since);
+  const LQ = ix => `SELECT o.num,o.oid,o.created,o.cdate,o.cancelled,o.tags,l.sku,l.upc AS bc,l.unful,l.title,l.variant,l.ptype FROM order_lines l${ix} JOIN orders o ON o.num=l.num WHERE l.unful>0 AND o.created>=?`;
+  let lines; try { lines = await all(env, LQ(' INDEXED BY ix_ol_unful'), since); } catch (e) { if (/limit|quota/i.test(String(e.message))) throw e; lines = await all(env, LQ(''), since); } // الفهرس الجزئي: بيقرا السطور المفتوحة بس بدل الجدول كله
   const merged = new Map(), created = {}, gaps = [], seenGap = new Set(); let cancelled = 0; const cset = new Set();
   for (const l of lines) {
     if (orderCancelled(l, tokens)) { cset.add(l.num); continue; }

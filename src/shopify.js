@@ -50,6 +50,7 @@ export async function syncVariants(env, opts) {
   const pages = Number(await cfg(env, 'Sync.PagesPerRun', '10')) || 10, state = JSON.parse((await kvGet(env, 'job_inv')) || 'null');
   let st = state && Date.now() - state.t < 6 * 3600000 ? state : null, gen = st ? st.gen : Date.now();
   let oldV = null, oldC = null, cursor = st ? st.cursor : null, count = st ? st.count : 0, page = st ? (st.page || 0) : 0, more = true, n = 0;
+  let wr = st ? (st.wr || 0) : 0; // عدد الصفوف اللي اتغيرت فعلاً (علشان نعرف لو محتاجين نربط مخزون Shopify بالأصناف)
   const q = 'query($c:String){ productVariants(first:250, after:$c){ pageInfo{hasNextPage endCursor} nodes{ id sku barcode title inventoryQuantity price product{title productType tags handle} } } }';
   while (more && n < pages) {
     const d = (await gql(env, q, { c: cursor })).productVariants, ids = [];
@@ -64,12 +65,12 @@ export async function syncVariants(env, opts) {
         ON CONFLICT(vid) DO UPDATE SET upc=excluded.upc, sku=excluded.sku, title=excluded.title, available=excluded.available`, vid, upc, sku, title, av));
       if (oldC.get(vid) !== [pr, pt, tg, hd].map(x => String(x ?? '')).join('\u0001')) out.push(prep(env, `INSERT INTO catalog(vid,price,ptype,tags,handle) VALUES(?,?,?,?,?)
         ON CONFLICT(vid) DO UPDATE SET price=excluded.price, ptype=excluded.ptype, tags=excluded.tags, handle=excluded.handle`, vid, pr, pt, tg, hd));
-      return out;
+      wr += out.length; return out;
     }));
     await kvSet(env, 'seen:' + gen + ':' + page, JSON.stringify(ids));
     count += d.nodes.length; n++; page++; cursor = d.pageInfo.hasNextPage ? d.pageInfo.endCursor : null; more = !!cursor;
   }
-  if (more) { await kvSet(env, 'job_inv', JSON.stringify({ cursor, gen, count, page, t: st ? st.t : Date.now() })); return { partial: true, rows: count }; }
+  if (more) { await kvSet(env, 'job_inv', JSON.stringify({ cursor, gen, count, page, wr, t: st ? st.t : Date.now() })); return { partial: true, rows: count }; }
   // مسح الأصناف اللي اتشالت من Shopify (وأي صفوف قديمة من غير vid)
   const seen = new Set(); (await all(env, "SELECT v FROM kv WHERE k LIKE ?", 'seen:' + gen + ':%')).forEach(r => { try { JSON.parse(r.v).forEach(x => seen.add(x)); } catch (e) {} });
   const gone = (await all(env, 'SELECT id, vid FROM shopify_variants')).filter(r => !r.vid || !seen.has(r.vid)).map(r => r.id);
@@ -77,7 +78,7 @@ export async function syncVariants(env, opts) {
   await run(env, "DELETE FROM kv WHERE k LIKE 'seen:%'");
   await kvDel(env, 'job_inv'); await kvSet(env, 'last_sync', new Date().toLocaleString('sv-SE', { timeZone: env.TZ || 'Africa/Cairo' }).slice(0, 16)); await kvSet(env, 'last_inv_sync', String(Date.now()));
   await audit(env, '', 'syncVariants', count + ' variants, removed ' + gone.length);
-  return { partial: false, rows: count };
+  return { partial: false, rows: count, changed: wr + gone.length };
 }
 
 /** ---- الأوردرات: سحب كامل لآخر N يوم، وبعدها تحديث بالتغييرات فقط ---- */
@@ -91,6 +92,8 @@ export async function upsertOrders(env, nodes) {
     (await all(env, `SELECT num,oid,created,cdate,cancelled,tags,subtotal,shipping,financial,gateways,cod,tracking FROM orders WHERE num IN (${ph})`, ...c)).forEach(r => oldO.set(r.num, r));
     (await all(env, `SELECT num,sku,upc,qty,unful,title,variant,ptype FROM order_lines WHERE num IN (${ph})`, ...c)).forEach(r => { if (!oldL.has(r.num)) oldL.set(r.num, []); oldL.get(r.num).push(r); });
   }
+  let pick = false; // هل التغيير يأثر على قايمة التحضير؟ (سطور / كانسل / تاج / تاريخ)
+  const sigP = r => [r.created, r.cancelled, r.tags].map(x => String(x === null || x === undefined ? '' : x)).join('\u0001');
   const sigO = r => [r.oid, r.created, r.cdate, r.cancelled, r.tags, r.subtotal, r.shipping, r.financial, r.gateways, r.cod, r.tracking].map(x => String(x === null || x === undefined ? '' : x)).join('\u0001');
   const sigL = l => [l.sku, l.upc, l.qty, l.unful, l.title, l.variant, l.ptype].map(x => String(x === null || x === undefined ? '' : x)).join('\u0001');
   for (const o of nodes) {
@@ -100,16 +103,19 @@ export async function upsertOrders(env, nodes) {
       tags: (o.tags || []).join('|'), subtotal: num(o.currentSubtotalPriceSet && o.currentSubtotalPriceSet.shopMoney.amount), shipping: num(o.totalShippingPriceSet && o.totalShippingPriceSet.shopMoney.amount), financial: o.displayFinancialStatus || '', gateways: gw, cod,
       tracking: (o.fulfillments || []).flatMap(f => (f.trackingInfo || []).map(t => trim(t.number))).filter(Boolean).join(',') };
     const oo = oldO.get(num_);
+    if (!oo || sigP(oo) !== sigP(row)) pick = true;
     if (!oo || sigO(oo) !== sigO(row)) st.push(prep(env, `INSERT INTO orders(num,oid,created,cdate,cancelled,tags,subtotal,shipping,financial,gateways,cod,tracking) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
       ON CONFLICT(num) DO UPDATE SET oid=excluded.oid, created=excluded.created, cdate=excluded.cdate, cancelled=excluded.cancelled, tags=excluded.tags, subtotal=excluded.subtotal, shipping=excluded.shipping, financial=excluded.financial, gateways=excluded.gateways, cod=excluded.cod, tracking=excluded.tracking`,
       row.num, row.oid, row.created, row.cdate, row.cancelled, row.tags, row.subtotal, row.shipping, row.financial, row.gateways, row.cod, row.tracking));
     const lines = o.lineItems.nodes.map(li => ({ sku: trim(li.sku), upc: li.variant ? normBarcode(li.variant.barcode) : '', qty: num(li.quantity), unful: num(li.unfulfilledQuantity), title: li.title || '', variant: li.variantTitle || '', ptype: (li.product && li.product.productType) || '' }));
     if (lines.map(sigL).sort().join('\u0002') !== (oldL.get(num_) || []).map(sigL).sort().join('\u0002')) {
+      pick = true;
       st.push(prep(env, 'DELETE FROM order_lines WHERE num=?', num_));
       for (const l of lines) st.push(prep(env, 'INSERT INTO order_lines(num,sku,upc,qty,unful,title,variant,ptype) VALUES(?,?,?,?,?,?,?,?)', num_, l.sku, l.upc, l.qty, l.unful, l.title, l.variant, l.ptype));
     }
   }
   await batch(env, st);
+  return { writes: st.length, pick };
 }
 /** mode: 'full' (آخر N يوم) أو 'inc' (اللي اتغير من آخر مرة). بيرجّع {partial, orders} */
 export async function syncOrders(env, mode) {
@@ -127,13 +133,13 @@ export async function syncOrders(env, mode) {
     let d;
     try { d = (await gql(env, ORDER_Q(SIZES[job.size]), { c: job.cursor, q: job.q })).orders; }
     catch (e) { if (/cost|MAX_COST|exceed/i.test(e.message) && job.size < SIZES.length - 1) { job.size++; continue; } throw e; }
-    await upsertOrders(env, d.nodes);
+    const u = await upsertOrders(env, d.nodes); job.writes = (job.writes || 0) + u.writes; if (u.pick) job.pick = true;
     job.count += d.nodes.length; n++; job.cursor = d.pageInfo.hasNextPage ? d.pageInfo.endCursor : null; more = !!job.cursor;
   }
   if (more) { await kvSet(env, 'job_ord', JSON.stringify(job)); return { partial: true, orders: job.count, mode: job.mode }; }
   await kvDel(env, 'job_ord'); await kvSet(env, 'ord_since', String(job.started)); await kvSet(env, 'last_ord_sync', String(Date.now()));
-  await audit(env, '', 'syncOrders', job.mode + ' ' + job.count);
-  return { partial: false, orders: job.count, mode: job.mode, changed: job.count };
+  if (job.mode === 'full' || job.writes) await audit(env, '', 'syncOrders', job.mode + ' ' + job.count + ' | كتابات ' + (job.writes || 0)); // مفيش سجل لو مفيش تغيير
+  return { partial: false, orders: job.count, mode: job.mode, changed: job.count, writes: job.writes || 0, pick: job.mode === 'full' || !!job.pick };
 }
 export async function shopifyStatus(env) {
   const j = JSON.parse((await kvGet(env, 'job_inv')) || 'null');
