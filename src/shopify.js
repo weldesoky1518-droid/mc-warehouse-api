@@ -49,16 +49,21 @@ export async function syncVariants(env, opts) {
   opts = opts || {};
   const pages = Number(await cfg(env, 'Sync.PagesPerRun', '10')) || 10, state = JSON.parse((await kvGet(env, 'job_inv')) || 'null');
   let st = state && Date.now() - state.t < 6 * 3600000 ? state : null, gen = st ? st.gen : Date.now();
-  let oldV = null, oldC = null, cursor = st ? st.cursor : null, count = st ? st.count : 0, page = st ? (st.page || 0) : 0, more = true, n = 0;
+  const doGone = st && st.gone !== undefined ? st.gone : (st ? true : Date.now() - Number(await kvGet(env, 'last_gone') || 0) > 20 * 3600000); // فحص الأصناف المحذوفة مرة كل يوم تقريبًا (بيقرا الجدول كله)
+  let cursor = st ? st.cursor : null, count = st ? st.count : 0, page = st ? (st.page || 0) : 0, more = true, n = 0;
   let wr = st ? (st.wr || 0) : 0; // عدد الصفوف اللي اتغيرت فعلاً (علشان نعرف لو محتاجين نربط مخزون Shopify بالأصناف)
   const q = 'query($c:String){ productVariants(first:250, after:$c){ pageInfo{hasNextPage endCursor} nodes{ id sku barcode title inventoryQuantity price product{title productType tags handle} } } }';
   while (more && n < pages) {
-    const d = (await gql(env, q, { c: cursor })).productVariants, ids = [];
+    const d = (await gql(env, q, { c: cursor })).productVariants, ids = d.nodes.map(v => trim(v.id) || (trim(v.sku) + '|' + normBarcode(v.barcode)));
     // كتابة الصفوف اللي اتغيّرت بس: لو الصنف زي ما هو الجملة مش بتكتب حاجة (بتوفّر حد الكتابة اليومي في D1)
     // المقارنة في الذاكرة: بنقرا القديم مرة واحدة (قراءة رخيصة) وبنكتب الصنف المتغيّر بس. لو مفيش تغيير = صفر كتابات
-    if (!oldV) { oldV = new Map(); (await all(env, 'SELECT vid,upc,sku,title,available FROM shopify_variants WHERE vid IS NOT NULL')).forEach(r => oldV.set(r.vid, [r.upc, r.sku, r.title, r.available].map(x => String(x ?? '')).join('\u0001'))); oldC = new Map(); (await all(env, 'SELECT vid,price,ptype,tags,handle FROM catalog')).forEach(r => oldC.set(r.vid, [r.price, r.ptype, r.tags, r.handle].map(x => String(x ?? '')).join('\u0001'))); }
-    await batch(env, d.nodes.flatMap(v => {
-      const vid = trim(v.id) || (trim(v.sku) + '|' + normBarcode(v.barcode)); ids.push(vid);
+    // بنقرا القديم للصفحة دي بس (250 صنف) بدل الجدولين كلهم في كل تشغيلة
+    const oldV = new Map(), oldC = new Map(), jb = JSON.stringify(ids);
+    const [rv, rc] = await env.DB.batch([prep(env, 'SELECT vid,upc,sku,title,available FROM shopify_variants WHERE vid IN (SELECT value FROM json_each(?))', jb), prep(env, 'SELECT vid,price,ptype,tags,handle FROM catalog WHERE vid IN (SELECT value FROM json_each(?))', jb)]);
+    (rv.results || []).forEach(r => oldV.set(r.vid, [r.upc, r.sku, r.title, r.available].map(x => String(x ?? '')).join('\u0001')));
+    (rc.results || []).forEach(r => oldC.set(r.vid, [r.price, r.ptype, r.tags, r.handle].map(x => String(x ?? '')).join('\u0001')));
+    const stm = d.nodes.flatMap(v => {
+      const vid = trim(v.id) || (trim(v.sku) + '|' + normBarcode(v.barcode));
       const upc = normBarcode(v.barcode), sku = trim(v.sku), title = (v.product ? v.product.title : '') + (v.title && v.title !== 'Default Title' ? ' - ' + v.title : ''), av = num(v.inventoryQuantity);
       const out = [], pr = num(v.price), pt = trim(v.product && v.product.productType), tg = ((v.product && v.product.tags) || []).slice(0, 12).join('|'), hd = trim(v.product && v.product.handle);
       if (oldV.get(vid) !== [upc, sku, title, av].map(x => String(x ?? '')).join('\u0001')) out.push(prep(env, `INSERT INTO shopify_variants(vid,upc,sku,title,available,gen) VALUES(?,?,?,?,?,0)
@@ -66,16 +71,20 @@ export async function syncVariants(env, opts) {
       if (oldC.get(vid) !== [pr, pt, tg, hd].map(x => String(x ?? '')).join('\u0001')) out.push(prep(env, `INSERT INTO catalog(vid,price,ptype,tags,handle) VALUES(?,?,?,?,?)
         ON CONFLICT(vid) DO UPDATE SET price=excluded.price, ptype=excluded.ptype, tags=excluded.tags, handle=excluded.handle`, vid, pr, pt, tg, hd));
       wr += out.length; return out;
-    }));
-    await kvSet(env, 'seen:' + gen + ':' + page, JSON.stringify(ids));
+    });
+    if (doGone) stm.push(prep(env, 'INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v', 'seen:' + gen + ':' + page, JSON.stringify(ids)));
+    await batch(env, stm);
     count += d.nodes.length; n++; page++; cursor = d.pageInfo.hasNextPage ? d.pageInfo.endCursor : null; more = !!cursor;
   }
-  if (more) { await kvSet(env, 'job_inv', JSON.stringify({ cursor, gen, count, page, wr, t: st ? st.t : Date.now() })); return { partial: true, rows: count }; }
-  // مسح الأصناف اللي اتشالت من Shopify (وأي صفوف قديمة من غير vid)
-  const seen = new Set(); (await all(env, "SELECT v FROM kv WHERE k LIKE ?", 'seen:' + gen + ':%')).forEach(r => { try { JSON.parse(r.v).forEach(x => seen.add(x)); } catch (e) {} });
-  const gone = (await all(env, 'SELECT id, vid FROM shopify_variants')).filter(r => !r.vid || !seen.has(r.vid)).map(r => r.id);
-  if (seen.size >= count * 0.9) for (let i = 0; i < gone.length; i += 90) await env.DB.batch(gone.slice(i, i + 90).map(id => prep(env, 'DELETE FROM shopify_variants WHERE id=?', id)));
-  await run(env, "DELETE FROM kv WHERE k LIKE 'seen:%'");
+  if (more) { await kvSet(env, 'job_inv', JSON.stringify({ cursor, gen, count, page, wr, gone: doGone, t: st ? st.t : Date.now() })); return { partial: true, rows: count }; }
+  // مسح الأصناف اللي اتشالت من Shopify (وأي صفوف قديمة من غير vid): مرة كل يوم تقريبًا لأنه بيقرا الجدول كله
+  let gone = [];
+  if (doGone) {
+    const seen = new Set(); (await all(env, "SELECT v FROM kv WHERE k LIKE ?", 'seen:' + gen + ':%')).forEach(r => { try { JSON.parse(r.v).forEach(x => seen.add(x)); } catch (e) {} });
+    gone = (await all(env, 'SELECT id, vid FROM shopify_variants')).filter(r => !r.vid || !seen.has(r.vid)).map(r => r.id);
+    if (seen.size >= count * 0.9) for (let i = 0; i < gone.length; i += 90) await env.DB.batch(gone.slice(i, i + 90).map(id => prep(env, 'DELETE FROM shopify_variants WHERE id=?', id)));
+    await run(env, "DELETE FROM kv WHERE k LIKE 'seen:%'"); await kvSet(env, 'last_gone', String(Date.now()));
+  }
   await kvDel(env, 'job_inv'); await kvSet(env, 'last_sync', new Date().toLocaleString('sv-SE', { timeZone: env.TZ || 'Africa/Cairo' }).slice(0, 16)); await kvSet(env, 'last_inv_sync', String(Date.now()));
   await audit(env, '', 'syncVariants', count + ' variants, removed ' + gone.length);
   return { partial: false, rows: count, changed: wr + gone.length };
