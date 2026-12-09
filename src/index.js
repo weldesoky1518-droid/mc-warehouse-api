@@ -15,6 +15,7 @@ import { receivingCodes, receivingOpen, receivingScan, receivingUndo, receivingA
 import { courierSummaryApi, courierListApi } from './courier.js';
 import { chatApi } from './customer.js';
 import { isLimitErr } from './util.js';
+import { usageMeter } from './usage.js';
 import { backupNow, dailyBackup } from './backup.js';
 import { analytics } from './analytics.js';
 import { lostMoney } from './money.js';
@@ -45,6 +46,7 @@ export const ROUTES = {
   shopifyStatus: { perm: 'home', fn: env => shopifyStatus(env) },
   shopifyRefresh: { perm: 'sync', fn: async (env, a, c) => { const r = await syncVariants(env); if (r.partial) return { partial: true, rows: r.rows, message: `اتسحب ${r.rows} صنف لحد دلوقتي، والباقي هيكمّل لوحده كل 5 دقايق.` }; await linkShopify(env); return { partial: false, rows: r.rows, message: `اتحدّث مخزون Shopify (${r.rows} صنف) واتحسبت المقارنة.` }; } },
   refreshStock: { perm: 'sync', fn: async env => { await linkShopify(env); return { message: 'اتحدّث المخزون' }; } },
+  usageMeter: { perm: 'config', fn: (env, a) => usageMeter(env, a) },
   importChunk: { perm: 'import', fn: (env, a, c) => importChunk(env, a, c) },
   configList: { perm: 'config', fn: env => configList(env) },
   configSet: { perm: 'config', fn: (env, a, c) => configSet(env, a, c) },
