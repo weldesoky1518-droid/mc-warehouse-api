@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS orders (num TEXT PRIMARY KEY, oid TEXT, created INTEG
 CREATE TABLE IF NOT EXISTS order_lines (id INTEGER PRIMARY KEY AUTOINCREMENT, num TEXT, sku TEXT, upc TEXT, qty INTEGER, unful INTEGER, title TEXT, variant TEXT, ptype TEXT, issue TEXT DEFAULT '');
 CREATE INDEX IF NOT EXISTS ix_ol_num ON order_lines(num);
 CREATE INDEX IF NOT EXISTS ix_ol_unful ON order_lines(num) WHERE unful>0;
+CREATE INDEX IF NOT EXISTS ix_products_loc ON products(location) WHERE location<>'';
 CREATE TABLE IF NOT EXISTS picking (k TEXT PRIMARY KEY, num TEXT, cdate TEXT, category TEXT, location TEXT, location2 TEXT, qty INTEGER, sku TEXT, cs TEXT, title TEXT, upc TEXT, flags TEXT, short INTEGER DEFAULT 0, ready INTEGER DEFAULT 1, done INTEGER DEFAULT 0, done_by TEXT, done_at INTEGER, prio INTEGER DEFAULT 0, oid TEXT);
 CREATE INDEX IF NOT EXISTS ix_pick_num ON picking(num);
 CREATE TABLE IF NOT EXISTS holds (num TEXT PRIMARY KEY, reason TEXT, status TEXT, by TEXT, at INTEGER);

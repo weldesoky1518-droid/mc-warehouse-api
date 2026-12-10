@@ -185,7 +185,13 @@ export async function configSet(env, a, c) {
   await audit(env, c.user.username, 'config', key); return { ok: true };
 }
 const locCode = s => trim(s).toUpperCase().replace(/\s+/g, '');
-export async function locList(env) { return { rows: await all(env, 'SELECT code,warehouse,section,cabinet,shelf,note,(SELECT COUNT(*) FROM products p WHERE p.location=locations.code) AS items,(SELECT COUNT(*) FROM place_rules r WHERE r.place=locations.code) AS rules FROM locations ORDER BY code') }; }
+export async function locList(env) {
+  // عدّ الأصناف والقواعد بجروب واحد بدل عدّ منفصل لكل مكان (كان بيمسح جدول المنتجات كله مرة لكل مكان)
+  const rows = await all(env, 'SELECT code,warehouse,section,cabinet,shelf,note FROM locations ORDER BY code');
+  const items = new Map((await all(env, "SELECT location l, COUNT(*) n FROM products WHERE location<>'' GROUP BY location")).map(r => [r.l, r.n]));
+  const rules = new Map((await all(env, 'SELECT place p, COUNT(*) n FROM place_rules GROUP BY place')).map(r => [r.p, r.n]));
+  return { rows: rows.map(r => Object.assign(r, { items: items.get(r.code) || 0, rules: rules.get(r.code) || 0 })) };
+}
 export async function locSave(env, a, c) {
   const wh = trim(a.warehouse), cb = trim(a.cabinet).toUpperCase(), sh = trim(a.shelf), sec = trim(a.section).replace(/,/g, ' ');
   const code = locCode(a.code) || (wh && cb && sh ? locCode(wh) + (sec ? ',' + locCode(sec) : '') + ',' + cb + sh : ''); if (!code) throw err('BAD_INPUT', 'اختار المخزن والدولاب والرف');

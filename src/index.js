@@ -109,6 +109,7 @@ let inited = null;
 const MIGRATIONS = [
   'ALTER TABLE users ADD COLUMN pw_v INTEGER DEFAULT 0',
   'CREATE INDEX IF NOT EXISTS ix_ol_unful ON order_lines(num) WHERE unful>0',
+  "CREATE INDEX IF NOT EXISTS ix_products_loc ON products(location) WHERE location<>''",
   'ALTER TABLE locations ADD COLUMN section TEXT DEFAULT \'\'',
   'ALTER TABLE products ADD COLUMN gender TEXT DEFAULT \'\'',
   'ALTER TABLE products ADD COLUMN color TEXT DEFAULT \'\'',
@@ -228,6 +229,7 @@ async function runCron(env, ctx) {
             else if (s.writes) await kvSet(env, 'home_cache', '');
           }
         }
+        if (await kvGet(env, 'pick_dirty')) { await kvDel(env, 'pick_dirty'); await rebuildPicking(env); await kvSet(env, 'home_cache', ''); } // تغيير (أماكن/On Hand/تعليق...) من غير أوردرات جديدة
         try { await dailyReport(env); } catch (e) {
           /* تقرير الصبح اختياري */
         }

@@ -47,7 +47,8 @@ export async function placeTree(env, a) {
   let names = {}; try { names = JSON.parse((await kvGet(env, 'dept_names')) || '{}'); } catch (e) { }
   return { level, names, total: rows.length, rows: rows.slice(0, 150), rulesCount: pl.rules.size, noPlace, bad, hasMore: rows.length > 150 };
 }
-async function afterChange(env) { await kvSet(env, 'home_cache', ''); try { await rebuildPicking(env); } catch (e) { } }
+// التحضير بيتحدّث في الـ cron خلال دقايق (بدل إعادة بناء كاملة مع كل تغيير: كذا ربط ورا بعض = كذا إعادة بناء)
+async function afterChange(env) { await kvSet(env, 'home_cache', ''); await kvSet(env, 'pick_dirty', '1'); }
 export async function placeSave(env, a, c) {
   const prefix = cleanPrefix(a.prefix), place = trim(a.place);
   if (!prefix) throw err('BAD_INPUT', 'اكتب الكود (مثلًا 001 أو 001/S26)');
