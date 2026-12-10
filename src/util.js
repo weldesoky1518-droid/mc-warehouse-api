@@ -97,6 +97,14 @@ export async function audit(env, user, action, detail) { try { await run(env, 'I
 export async function kvGet(env, k) { const r = await one(env, 'SELECT v FROM kv WHERE k=?', k); return r ? r.v : null; }
 export async function kvSet(env, k, v) { await run(env, 'INSERT INTO kv(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v WHERE v IS NOT excluded.v', k, v === null ? null : String(v)); }
 export async function kvDel(env, k) { await run(env, 'DELETE FROM kv WHERE k=?', k); }
+/** كاش قصير في جدول kv: بيمنع إعادة نفس الاستعلامات التقيلة (الذكاء الاصطناعي وبحث العملاء) خلال المدة. صف واحد بدل عشرات الآلاف */
+export async function kvCache(env, key, ttlMs, fn) {
+  const k = 'c:' + String(key).slice(0, 200);
+  try { const raw = await kvGet(env, k); if (raw) { const o = JSON.parse(raw); if (Date.now() - o.t < ttlMs) return o.d; } } catch (e) { if (isLimitErr(e)) throw e; }
+  const d = await fn();
+  try { await kvSet(env, k, JSON.stringify({ t: Date.now(), d })); } catch (e) { if (isLimitErr(e)) throw e; }
+  return d;
+}
 
 /** خطأ حد الكتابة اليومي في D1 */
 export const isLimitErr = e => /free tier daily|row write limit|exceeded D1|exceeded.*limit/i.test(String((e && e.message) || e || ''));

@@ -205,6 +205,10 @@ async function handle(request, env, ctx, url) {
 }
 async function runCron(env, ctx) {
     ctx.waitUntil((async () => {
+      try { // تنظيف كاش الاستعلامات مرة في اليوم
+        const td = new Date().toISOString().slice(0, 10);
+        if ((await kvGet(env, 'last_cclean')) !== td) { await run(env, "DELETE FROM kv WHERE k LIKE 'c:%'"); await kvSet(env, 'last_cclean', td); }
+      } catch (e) {}
       try { await ensureInit(env); await dailyBackup(env); } catch (e) { try { await audit(env, 'cron', 'backup error', e.message); } catch (x) {} }
       try {
         if (!shopifyConfigured(env)) return;

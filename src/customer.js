@@ -1,4 +1,4 @@
-import { trim, num, err, all, one, run, cfg, dstr } from './util.js';
+import { trim, num, err, all, one, run, cfg, dstr, kvCache } from './util.js';
 
 /**
  * وكيل خدمة العملاء: بيفهم سؤال العميل بكلامه ويستعمل أدوات قراءة فقط (منتجات + حالة أوردر).
@@ -35,8 +35,10 @@ export async function searchProducts(env, a) {
   for (const w of words) { conds.push('(v.title LIKE ? OR c.ptype LIKE ? OR c.tags LIKE ?)'); p.push('%' + w + '%', '%' + w + '%', '%' + w + '%'); }
   for (const k of ['size', 'color']) if (trim(a[k])) { conds.push('v.title LIKE ?'); p.push('%' + esc(a[k]) + '%'); }
   const mp = num(a.max_price); if (mp > 0) { conds.push('c.price <= ?'); p.push(mp); }
-  const rows = await all(env, `SELECT v.title, v.available, c.price, c.handle FROM shopify_variants v LEFT JOIN catalog c ON c.vid=v.vid
-    WHERE v.available>0 AND ${conds.join(' AND ')} ORDER BY v.available DESC LIMIT 120`, ...p);
+  // نفس البحث اتكرر؟ نرجّع النتيجة المخزنة (البحث بيمسح جدولين كبار)
+  const mins = Number(await cfg(env, 'Chat.CacheMinutes', '10'));
+  const rows = await kvCache(env, 'cs:' + JSON.stringify([words.map(w => w.toLowerCase()), trim(a.size).toLowerCase(), trim(a.color).toLowerCase(), mp]), (mins > 0 ? mins : 0) * 60000, () => all(env, `SELECT v.title, v.available, c.price, c.handle FROM shopify_variants v LEFT JOIN catalog c ON c.vid=v.vid
+    WHERE v.available>0 AND ${conds.join(' AND ')} ORDER BY v.available DESC LIMIT 120`, ...p));
   const by = new Map(), store = trim(await cfg(env, 'Chat.StoreUrl', '')).replace(/\/$/, '');
   for (const r of rows) {
     const [name, variant] = split(r.title); let o = by.get(name);

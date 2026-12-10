@@ -1,4 +1,4 @@
-import { trim, num, err, all, one, run, cfg, kvGet, kvSet, dstr, audit } from './util.js';
+import { trim, num, err, all, one, run, cfg, kvGet, kvSet, kvCache, dstr, audit } from './util.js';
 import { home, lookup, reorderRows } from './data.js';
 import { listOrders, latePlan, revenuePlan, shortageReport, salesSummary, courierSummary, saveProposal } from './plan.js';
 
@@ -17,7 +17,14 @@ export const TOOLS = [
   T('sales_summary', 'مبيعات آخر أيام (قيمة وعدد أوردرات يوميا) وأكتر الأصناف مبيعا', { days: { type: 'NUMBER' } }),
   T('courier_summary', 'حالة شحنات J&T ونسبة المرتجع وأهم الأسباب')
 ];
+const CACHED_TOOLS = new Set(['overview', 'list_orders', 'shortage_report', 'reorder_suggestions', 'sales_summary', 'courier_summary']);
+/** الأدوات اللي بتقرا بس بتتخزن نتيجتها دقايق قليلة (توفير قراءات D1). أدوات الخطط بتتنفذ دايمًا لأنها بتحفظ اقتراح */
 async function exec(env, name, a, ctx) {
+  if (!CACHED_TOOLS.has(name)) return exec0(env, name, a, ctx);
+  const mins = Number(await cfg(env, 'AI.CacheMinutes', '5')); if (!(mins > 0)) return exec0(env, name, a, ctx);
+  return kvCache(env, 'ai:' + name + ':' + JSON.stringify(a || {}), mins * 60000, () => exec0(env, name, a, ctx));
+}
+async function exec0(env, name, a, ctx) {
   a = a || {};
   switch (name) {
     case 'overview': { const m = await home(env); return { onHand: m.erp, onHandItems: m.erpItems, shopify: m.shopifyAll, itemsWithGap: m.gapES, noLocation: m.noLoc, openOrders: m.orders, ready: m.readyOrders, shortOrders: m.shortOrders, pieces: m.pieces, picked: m.pickedPieces, reorder: m.reorderCount, topGaps: m.gapRows.slice(0, 5) }; }
