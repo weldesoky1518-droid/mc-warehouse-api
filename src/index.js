@@ -16,6 +16,8 @@ import { courierSummaryApi, courierListApi } from './courier.js';
 import { chatApi } from './customer.js';
 import { isLimitErr } from './util.js';
 import { usageMeter } from './usage.js';
+import { Standby, withStandby, standbyServed, standbyCron, standbyStatus, standbyTest, standbyReseed, standbyToggle, standbyVerify } from './standby.js';
+export { Standby };
 import { backupNow, dailyBackup } from './backup.js';
 import { analytics } from './analytics.js';
 import { lostMoney } from './money.js';
@@ -47,6 +49,11 @@ export const ROUTES = {
   shopifyRefresh: { perm: 'sync', fn: async (env, a, c) => { const r = await syncVariants(env); if (r.partial) return { partial: true, rows: r.rows, message: `اتسحب ${r.rows} صنف لحد دلوقتي، والباقي هيكمّل لوحده كل 5 دقايق.` }; await linkShopify(env); return { partial: false, rows: r.rows, message: `اتحدّث مخزون Shopify (${r.rows} صنف) واتحسبت المقارنة.` }; } },
   refreshStock: { perm: 'sync', fn: async env => { await linkShopify(env); return { message: 'اتحدّث المخزون' }; } },
   usageMeter: { perm: 'config', fn: (env, a) => usageMeter(env, a) },
+  standbyStatus: { perm: 'config', fn: env => standbyStatus(env) },
+  standbyTest: { perm: 'config', fn: (env, a) => standbyTest(env, a) },
+  standbyReseed: { perm: 'config', fn: env => standbyReseed(env) },
+  standbyVerify: { perm: 'config', fn: env => standbyVerify(env) },
+  standbyToggle: { perm: 'config', fn: (env, a) => standbyToggle(env, a) },
   importChunk: { perm: 'import', fn: (env, a, c) => importChunk(env, a, c) },
   configList: { perm: 'config', fn: env => configList(env) },
   configSet: { perm: 'config', fn: (env, a, c) => configSet(env, a, c) },
@@ -174,10 +181,11 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (request.method === 'OPTIONS') return finalize(env, request, url.pathname, new Response(null, { status: 204 }));
+    env = withStandby(env);
     return finalize(env, request, url.pathname, await handle(request, env, ctx, url));
   },
   /** كل 5 دقايق: يكمّل السحب الجاري، وينزّل التغييرات، ويحدّث التحضير */
-  async scheduled(event, env, ctx) { return runCron(env, ctx); }
+  async scheduled(event, env, ctx) { return runCron(withStandby(env), ctx); }
 };
 async function handle(request, env, ctx, url) {
     try {
@@ -197,7 +205,7 @@ async function handle(request, env, ctx, url) {
       if (typeof body !== 'object' || body === null || Array.isArray(body)) return J({ ok: false, code: 'BAD_JSON', error: 'طلب غير صالح' }, 400);
       if (body.action === 'login' || body.action === 'changePin') { body.args = body.args && typeof body.args === 'object' ? body.args : {}; body.args.__ip = clientIp(request); }
       const t0 = Date.now(), data = await dispatch(env, body);
-      return J({ ok: true, data, ms: Date.now() - t0 });
+      return J({ ok: true, data, ms: Date.now() - t0, sb: standbyServed(env) ? 1 : 0 });
     } catch (e) {
       if (isLimitErr(e)) return J({ ok: false, code: 'DB_LIMIT', error: 'قاعدة البيانات وصلت حد الكتابة اليومي. القراءة شغالة، والعمليات المهمة بتتحفظ على جهازك وتتبعت تلقائي أول ما الحد يرجع.' });
       const code = e.apiCode || 'ERROR'; if (code === 'ERROR') { try { await audit(env, 'api', 'api error', e.message); } catch (x) {} }
@@ -206,6 +214,7 @@ async function handle(request, env, ctx, url) {
 }
 async function runCron(env, ctx) {
     ctx.waitUntil((async () => {
+      try { await standbyCron(env, MIGRATIONS); } catch (e) { /* الاحتياطي مش لازم يوقّف باقي الـ cron */ }
       try { // تنظيف كاش الاستعلامات مرة في اليوم
         const td = new Date().toISOString().slice(0, 10);
         if ((await kvGet(env, 'last_cclean')) !== td) { await run(env, "DELETE FROM kv WHERE k LIKE 'c:%'"); await kvSet(env, 'last_cclean', td); }

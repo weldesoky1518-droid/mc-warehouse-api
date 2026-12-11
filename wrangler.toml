@@ -15,3 +15,12 @@ crons = ["*/5 * * * *"]
 TZ = "Africa/Cairo"
 [ai]
 binding = "AI"
+
+# قاعدة احتياطية (Durable Object بـ SQLite): بتشتغل لو D1 وصلت للحد اليومي
+[[durable_objects.bindings]]
+name = "STANDBY"
+class_name = "Standby"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Standby"]
